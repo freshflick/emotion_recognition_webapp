@@ -12,13 +12,13 @@
  * papers. Neutral is the ink itself, dimmed.
  */
 :root {
-  --bg: #e9ece7;
-  --sheet: #f8f9f5;
-  --sheet-edge: #c3cbc4;
-  --up: #f3f5f0;
+  --bg: #f3f5f1;
+  --sheet: #fdfdfb;
+  --sheet-edge: #d3dbd5;
+  --up: #ffffff;
   --ink: #17201d;
   --mute: #56615c;
-  --faint: #8b958f;
+  --faint: #6f7973;
   --rule: rgb(23 72 54 / 0.14);
   --rule-strong: rgb(23 40 33 / 0.26);
   --happy: #a8700a;
@@ -28,7 +28,14 @@
   --pen: #087a55;
   --pen-ink: #ffffff;
   --lift: 0 1px 0 rgb(255 255 255 / 0.85) inset, 0 1px 2px rgb(23 40 33 / 0.12);
-  --float: 0 1px 0 rgb(255 255 255 / 0.9) inset, 0 0 0 1px rgb(23 40 33 / 0.08), 0 18px 40px -16px rgb(23 40 33 / 0.35);
+  --float: 0 1px 0 rgb(255 255 255 / 0.9) inset, 0 0 0 1px rgb(23 40 33 / 0.07), 0 18px 40px -18px rgb(23 60 45 / 0.24);
+  /* Light is never as dark as ink. Glows are lifted to this lightness, so they
+     tint the paper instead of dirtying it. */
+  --lit: 0.82;
+  --happy-lit: #f7bf52;
+  --sad-lit: #8fbaff;
+  --angry-lit: #ff9e8f;
+  --neutral-lit: #ccd6cf;
   color-scheme: light;
 }
 
@@ -50,6 +57,11 @@
   --pen-ink: #06251a;
   --lift: 0 1px 0 rgb(255 255 255 / 0.09) inset, 0 1px 2px rgb(0 0 0 / 0.5);
   --float: 0 1px 0 rgb(255 255 255 / 0.1) inset, 0 0 0 1px rgb(255 255 255 / 0.06), 0 20px 44px -14px rgb(0 0 0 / 0.8);
+  --lit: 0;
+  --happy-lit: var(--happy);
+  --sad-lit: var(--sad);
+  --angry-lit: var(--angry);
+  --neutral-lit: var(--neutral);
   color-scheme: dark;
 }
 

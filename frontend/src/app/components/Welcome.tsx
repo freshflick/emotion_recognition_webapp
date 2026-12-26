@@ -10,7 +10,7 @@ import { clock } from "../lib/format";
 import { findMoments } from "../lib/moments";
 import { SAMPLE } from "../lib/sample";
 import { buildTrace } from "../lib/trace";
-import { reducedMotion } from "./Drum";
+import { glide, reducedMotion } from "../lib/motion";
 import { Scribe } from "./Scribe";
 import { Steps } from "./front/Steps";
 import { Story } from "./front/Story";
@@ -30,7 +30,7 @@ export function Welcome() {
   useLayoutEffect(() => {
     if (reducedMotion()) return;
     const ctx = gsap.context(() => {
-      const words = SplitText.create(".claim p", { type: "words", ignore: "svg" });
+      const words = SplitText.create(".claim .cut", { type: "words" });
       gsap.fromTo(words.words, { opacity: 0.16 }, { opacity: 1, stagger: 0.1, ease: "none", scrollTrigger: { trigger: ".claim", start: "top 72%", end: "bottom 62%", scrub: 0.4 } });
       gsap.utils.toArray<HTMLElement>("[data-rise]").forEach((el) => {
         gsap.from(el, { y: 30, opacity: 0, duration: 0.9, ease: "power3.out", scrollTrigger: { trigger: el, start: "top 86%" } });
@@ -50,7 +50,7 @@ export function Welcome() {
           <a href="#more">What’s in it</a>
           <Link to="/sample">Sample</Link>
         </nav>
-        <button type="button" className="icon-btn" onClick={() => setTheme(dark ? "light" : "dark")} aria-label={dark ? "Use the light theme" : "Use the dark theme"}>
+        <button type="button" className="icon-btn" onClick={() => glide(() => setTheme(dark ? "light" : "dark"))} aria-label={dark ? "Use the light theme" : "Use the dark theme"}>
           {dark ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
         </button>
         <Link className="front-in" to="/login">Sign in</Link>
@@ -61,7 +61,10 @@ export function Welcome() {
         <Story moments={moments} trace={trace} star={star} />
 
         <section className="claim">
-          <p>You can read a face across a table. You can’t read one in a forty-minute recording, and a transcript only keeps the words. Emphona keeps <Scribe shape="tremor" ink={["happy", "angry"]}>how they were said.</Scribe></p>
+          <p>
+            <span className="cut">You can read a face across a table. You can’t read one in a forty-minute recording, and a transcript only keeps the words. Emphona keeps</span>{" "}
+            <Scribe shape="tremor" ink={["happy", "angry"]}><span className="cut">how they were said.</span></Scribe>
+          </p>
         </section>
 
         <Steps moments={moments} trace={trace} star={star} />

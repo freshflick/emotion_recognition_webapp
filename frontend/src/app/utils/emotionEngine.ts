@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { adjust, learn, strongestOf, type Answer, type Tuning } from "../lib/tune";
 
 // Shared emotion types + the in-memory session store.
 //
@@ -52,7 +53,7 @@ export interface Mark {
   note?: string;
   /** Did the label match what they heard? */
   verdict?: "right" | "wrong";
-  /** What they heard instead, when the label was wrong. */
+  /** What they heard. Always set by a "right" answer, and by a "wrong" one if they said. */
   heard?: Emotion;
   /** They marked this line themselves. */
   added?: boolean;
@@ -103,7 +104,58 @@ const EMOTIONS: Emotion[] = ["happy", "sad", "angry", "neutral"];
 // Profile. `hydrateSessions()` fills it from GET /api/reports at app start
 // (see contexts/SessionsContext.tsx), so those pages show real persisted data
 // without each having to know about the API.
+let raw: Session[] = [];
+/** What pages see: `raw`, corrected by what the listener's answers taught us. */
 let sessions: Session[] = [];
+
+const TUNE_KEY = "emphona-learn";
+export const learningOn = () => localStorage.getItem(TUNE_KEY) !== "off";
+export function setLearning(on: boolean) {
+  localStorage.setItem(TUNE_KEY, on ? "on" : "off");
+  retune();
+  notify();
+}
+
+let tuning: Tuning = learn([]);
+/** What the answers so far have taught, measured now. */
+export function measureTuning(): Tuning {
+  return learn(answersIn(raw));
+}
+
+function answersIn(list: Session[]): Answer[] {
+  return list.flatMap((s) =>
+    s.emotionData.flatMap((line) => {
+      const heard = s.marks?.[String(Math.round(line.timestamp))]?.heard;
+      return heard ? [{ probs: line.fused, heard }] : [];
+    }),
+  ).slice(0, 400);
+}
+
+function tuned(s: Session): Session {
+  const { bias } = tuning;
+  if (!bias || !s.emotionData.length) return s;
+  const lines = new Map(s.emotionData.map((line) => {
+    const fused = adjust(line.fused, bias);
+    const dominantEmotion = strongestOf(fused);
+    return [line, { ...line, fused, dominantEmotion, confidence: fused[dominantEmotion] }];
+  }));
+  const emotionData = [...lines.values()];
+  return {
+    ...s,
+    emotionData,
+    transcript: s.transcript.map((t) => (t.emotion ? { ...t, emotion: emotionData.find((l) => l.timestamp === t.emotion!.timestamp) ?? t.emotion } : t)),
+    summary: calculateSessionSummary(emotionData),
+  };
+}
+
+/**
+ * Only when recordings load or arrive, never while someone is answering, or the
+ * list would reshuffle under their hands.
+ */
+function retune() {
+  tuning = learningOn() ? measureTuning() : learn([]);
+  sessions = raw.map(tuned);
+}
 
 /** Notified whenever the store changes, so views can re-render. */
 const listeners = new Set<() => void>();
@@ -120,7 +172,8 @@ export function subscribeToSessions(fn: () => void): () => void {
 export function addSession(session: Session) {
   // A new array rather than an in-place unshift: useSessionStore() below
   // compares snapshots by reference, so mutating would not re-render.
-  sessions = [session, ...sessions];
+  raw = [session, ...raw];
+  retune();
   notify();
 }
 
@@ -131,13 +184,15 @@ export function addSession(session: Session) {
  */
 export function hydrateSessions(loaded: Session[]) {
   const loadedIds = new Set(loaded.map((s) => s.id));
-  const localOnly = sessions.filter((s) => !loadedIds.has(s.id));
-  sessions = [...localOnly, ...loaded];
+  const localOnly = raw.filter((s) => !loadedIds.has(s.id));
+  raw = [...localOnly, ...loaded];
+  retune();
   notify();
 }
 
 export function clearSessions() {
-  sessions = [];
+  raw = [];
+  retune();
   notify();
 }
 
@@ -149,13 +204,16 @@ export function clearSessions() {
 export function removeSessions(ids: string[]) {
   if (ids.length === 0) return;
   const doomed = new Set(ids);
+  raw = raw.filter((s) => !doomed.has(s.id));
   sessions = sessions.filter((s) => !doomed.has(s.id));
   notify();
 }
 
 /** Change one stored recording in place, e.g. after a note is saved. */
 export function updateSession(id: string, patch: Partial<Session>) {
-  sessions = sessions.map((s) => (s.id === id ? { ...s, ...patch } : s));
+  const change = (s: Session) => (s.id === id ? { ...s, ...patch } : s);
+  raw = raw.map(change);
+  sessions = sessions.map(change);
   notify();
 }
 

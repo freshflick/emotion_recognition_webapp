@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import type { Emotion, Mark } from "../utils/emotionEngine";
 import { clock, EMOTION_NAME, EMOTIONS } from "../lib/format";
 import { KIND_NAME, type Moment } from "../lib/moments";
+import { Fold } from "./Swap";
 import { clip, download, fileName } from "../lib/wav";
 
 const pct = (n: number) => `${Math.round(n * 100)}%`;
@@ -42,7 +43,7 @@ export function MomentCard({
   };
 
   return (
-    <li className={`moment ${open ? "is-open" : ""}`} id={`moment-${moment.id}`} style={{ "--tone": `var(--${heard})` } as React.CSSProperties}>
+    <li data-key={moment.id} className={`moment ${open ? "is-open" : ""}`} id={`moment-${moment.id}`} style={{ "--tone": `var(--${heard})` } as React.CSSProperties}>
       <div className="moment-top">
         <button type="button" className="moment-play" onClick={onPlay} disabled={!canPlay} aria-label={playing ? "Pause" : `Play moment ${number}`}>
           {playing ? <Pause size={15} fill="currentColor" aria-hidden="true" /> : canPlay ? <Play size={15} fill="currentColor" aria-hidden="true" /> : number}
@@ -58,8 +59,8 @@ export function MomentCard({
         </button>
       </div>
 
-      {open && (
-        <div className="moment-body" id={id}>
+      <Fold open={open} id={id}>
+        <div className="moment-body">
           <dl className="signals">
             {line.textEmotion && <Signal name="Words" emotion={line.textEmotion.label} value={line.textEmotion.confidence} />}
             {line.audioEmotion && <Signal name="Voice" emotion={line.audioEmotion.label} value={line.audioEmotion.confidence} />}
@@ -68,23 +69,23 @@ export function MomentCard({
 
           <fieldset className="ask">
             <legend>Is {EMOTION_NAME[moment.emotion].toLowerCase()} what you hear?</legend>
-            <button type="button" className="chip" aria-pressed={mark?.verdict === "right"} onClick={() => onMark({ verdict: mark?.verdict === "right" ? undefined : "right", heard: undefined })}>
+            <button type="button" className="chip" aria-pressed={mark?.verdict === "right"} onClick={() => onMark({ verdict: mark?.verdict === "right" ? undefined : "right", heard: mark?.verdict === "right" ? undefined : moment.emotion })}>
               <Check size={14} aria-hidden="true" /> Yes
             </button>
             <button type="button" className="chip" aria-pressed={mark?.verdict === "wrong"} onClick={() => onMark({ verdict: mark?.verdict === "wrong" ? undefined : "wrong", heard: undefined })}>
               <X size={14} aria-hidden="true" /> No
             </button>
           </fieldset>
-          {mark?.verdict === "wrong" && (
+          <Fold open={mark?.verdict === "wrong"}>
             <fieldset className="ask">
               <legend>What do you hear?</legend>
               {EMOTIONS.filter((e) => e !== moment.emotion).map((e: Emotion) => (
-                <button key={e} type="button" className="chip" aria-pressed={mark.heard === e} onClick={() => onMark({ heard: mark.heard === e ? undefined : e })}>
+                <button key={e} type="button" className="chip" aria-pressed={mark?.heard === e} onClick={() => onMark({ heard: mark?.heard === e ? undefined : e })}>
                   <i className="dot" style={{ background: `var(--${e})` }} /> {EMOTION_NAME[e]}
                 </button>
               ))}
             </fieldset>
-          )}
+          </Fold>
 
           <label className="note">
             <span>Note</span>
@@ -102,7 +103,7 @@ export function MomentCard({
             </button>
           </div>
         </div>
-      )}
+      </Fold>
     </li>
   );
 }

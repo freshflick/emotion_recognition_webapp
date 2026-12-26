@@ -80,6 +80,10 @@ FUSION_MODEL_CHECKPOINT = os.getenv(
 AUDIO_MODALITY_BOOST = float(os.getenv("AUDIO_MODALITY_BOOST", "1.0"))
 USE_TEXT_EMOTION_FALLBACK = _flag("USE_TEXT_EMOTION_FALLBACK", "false")
 EMOTION2VEC_CLASSIFIER_BLEND = float(os.getenv("EMOTION2VEC_CLASSIFIER_BLEND", "0.8"))
+# Clips are padded to eight seconds for the fusion model, as in training. The
+# Emotion2Vec classifier normalises and averages over everything it is given, so
+# trailing silence dilutes a short line. When on, it hears only the real audio.
+EMOTION2VEC_TRIM_PADDING = _flag("EMOTION2VEC_TRIM_PADDING", "true")
 # Additive logit adjustments in [Neutral, Happy, Sad, Angry, Frustrated] order.
 # Frustrated is reduced with Angry because the UI combines those two labels.
 NEUTRAL_LOGIT_ADJUSTMENT = float(os.getenv("NEUTRAL_LOGIT_ADJUSTMENT", "-0.15"))

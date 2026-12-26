@@ -148,54 +148,43 @@ def waveform_to_wav_bytes(waveform: torch.Tensor) -> bytes:
     return wrap_pcm16_as_wav(pcm)
 
 
-def split_into_windows(
-    waveform: torch.Tensor,
-    window_samples: int = MAX_AUDIO_SAMPLES,
-    pad: bool = True,
+def split_at_pauses(
+    waveform: torch.Tensor, max_samples: int = MAX_AUDIO_SAMPLES
 ) -> list[tuple[float, float, torch.Tensor]]:
     """
-    Cut a waveform into consecutive windows.
+    Cut a long recording into pieces the model can take, at the quietest moment
+    in reach rather than on the clock.
 
-    The model takes a fixed 8-second input, so a longer upload would otherwise
-    be silently truncated to its first 8 seconds — one prediction standing in
-    for the whole file. Windowing instead produces a genuine timeline, which
-    is what the analysis chart is built to show.
+    A cut every eight seconds lands mid-sentence, which hands the transcriber
+    half a word and the emotion model half a thought. Here each cut goes to the
+    quietest quarter second in the second half of the allowed length, which in
+    ordinary speech is a pause. Nothing is dropped or repeated.
 
-    `window_samples` may be smaller than the model's 8-second input. Pass
-    `pad=False` in that case to get the real audio without trailing silence:
-    padding a short window would dilute speaker-embedding similarity, because
-    the embedding would be computed over mostly zeros. Callers that need the
-    model-sized input can `pad_or_truncate` the window themselves.
-
-    Returns (start_secs, end_secs, waveform) per window. A trailing remainder
-    shorter than half a window is folded into the previous one rather than
-    emitted as a mostly-silent window of its own.
+    Returns (start_secs, end_secs, waveform) per piece, unpadded.
     """
     total = waveform.shape[0]
     if total == 0:
         return []
 
-    def prepare(chunk: torch.Tensor) -> torch.Tensor:
-        return pad_or_truncate(chunk) if pad else chunk
+    frame = SAMPLE_RATE // 50  # 20 ms
+    usable = total // frame * frame
+    level = waveform[:usable].reshape(-1, frame).pow(2).mean(dim=1)
+    # Averaged over a quarter second, so a gap inside a word doesn't count.
+    span = 13
+    smooth = torch.nn.functional.avg_pool1d(
+        level.view(1, 1, -1), span, stride=1, padding=span // 2, count_include_pad=False
+    ).view(-1) if level.numel() else level
 
-    if total <= window_samples:
-        return [(0.0, total / SAMPLE_RATE, prepare(waveform))]
-
-    windows: list[tuple[float, float, torch.Tensor]] = []
-    for start in range(0, total, window_samples):
-        end = min(start + window_samples, total)
-
-        # Fold a short tail into the window before it.
-        if end - start < window_samples // 2 and windows:
-            prev_start, _, _ = windows[-1]
-            prev_start_sample = int(prev_start * SAMPLE_RATE)
-            windows[-1] = (
-                prev_start,
-                end / SAMPLE_RATE,
-                prepare(waveform[prev_start_sample:end]),
-            )
-            break
-
-        windows.append((start / SAMPLE_RATE, end / SAMPLE_RATE, prepare(waveform[start:end])))
-
-    return windows
+    pieces = []
+    start = 0
+    while total - start > max_samples:
+        latest = start + max_samples
+        # Leave at least a second for the last piece.
+        latest = min(latest, total - SAMPLE_RATE)
+        first = (start + max_samples // 2) // frame
+        window = smooth[first : latest // frame]
+        cut = (first + int(torch.argmin(window))) * frame if window.numel() else latest
+        pieces.append((start / SAMPLE_RATE, cut / SAMPLE_RATE, waveform[start:cut]))
+        start = cut
+    pieces.append((start / SAMPLE_RATE, total / SAMPLE_RATE, waveform[start:]))
+    return pieces

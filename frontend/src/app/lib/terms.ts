@@ -73,7 +73,7 @@ export function tellingWords(lines: Hit[], limit = 8): TermInsight[] {
       else byWord.set(word, [hit]);
     }
   }
-  const out: (TermInsight & { weight: number })[] = [];
+  const out: (TermInsight & { weight: number; hits: Hit[] })[] = [];
   for (const [term, hits] of byWord) {
     if (hits.length < 3) continue;
     const mix = mixOf(hits);
@@ -82,6 +82,7 @@ export function tellingWords(lines: Hit[], limit = 8): TermInsight[] {
       if (lift < 0.2) continue;
       out.push({
         term,
+        hits,
         count: hits.length,
         recordings: new Set(hits.map((h) => h.session.id)).size,
         emotion,
@@ -93,5 +94,12 @@ export function tellingWords(lines: Hit[], limit = 8): TermInsight[] {
       });
     }
   }
-  return out.sort((a, b) => b.weight - a.weight).slice(0, limit);
+  // Words from the same few sentences tell one story, so only the strongest stays.
+  const picked: typeof out = [];
+  for (const word of out.sort((a, b) => b.weight - a.weight)) {
+    if (picked.length >= limit) break;
+    const told = picked.some((p) => p.emotion === word.emotion && word.hits.filter((h) => p.hits.includes(h)).length > word.hits.length / 2);
+    if (!told) picked.push(word);
+  }
+  return picked.map(({ hits: _, weight: __, ...word }) => word);
 }

@@ -8,7 +8,8 @@ import { findMoments, KIND_NAME } from "../lib/moments";
 import { SAMPLE } from "../lib/sample";
 import { buildTrace } from "../lib/trace";
 import { useSessionStore, type Session } from "../utils/emotionEngine";
-import { Drum, reducedMotion } from "./Drum";
+import { Drum } from "./Drum";
+import { reducedMotion } from "../lib/motion";
 import { LoadingPanel } from "./LoadingPanel";
 import { Queue } from "./Queue";
 import { Scribe } from "./Scribe";
@@ -27,7 +28,7 @@ function Row({ session }: { session: Session }) {
   const checked = Object.values(session.marks ?? {}).filter((m) => m.verdict || m.note).length;
   return (
     <li>
-      <Link to={`/r/${session.id}`} className="row">
+      <Link viewTransition to={`/r/${session.id}`} className="row">
         <span className="row-name">
           <b>{nameOf(session)}</b>
           <small>
@@ -72,10 +73,10 @@ export function Library() {
             <h1>Nothing to <Scribe shape="tremor" ink={["sad", "happy", "angry"]}>hear yet</Scribe></h1>
             <p>Add an interview, a call or a meeting. You’ll get back the few lines worth hearing again, and why.</p>
             <div className="actions">
-              <Link className="btn btn-ink" to="/upload"><Upload size={16} aria-hidden="true" /> Add a file</Link>
-              <Link className="btn" to="/live"><Mic size={16} aria-hidden="true" /> Record now</Link>
+              <Link viewTransition className="btn btn-ink" to="/upload"><Upload size={16} aria-hidden="true" /> Add a file</Link>
+              <Link viewTransition className="btn" to="/live"><Mic size={16} aria-hidden="true" /> Record now</Link>
             </div>
-            <p className="mute">Or look around the <Link className="ln" to="/sample">sample interview</Link> first.</p>
+            <p className="mute">Or look around the <Link viewTransition className="ln" to="/sample">sample interview</Link> first.</p>
           </div>
         </section>
       </SessionLoadingIndicator>
@@ -103,5 +104,5 @@ export function SampleDrum() {
   const { moments, trace } = useReading(SAMPLE);
   const timeRef = useRef(70);
   const navigate = useNavigate();
-  return <div className="lit-room"><Drum trace={trace} moments={moments} timeRef={timeRef} idle onPick={(m) => navigate(`/sample?t=${m.start}`)} /></div>;
+  return <div className="lit-room"><Drum trace={trace} moments={moments} timeRef={timeRef} idle onPick={(m) => navigate(`/sample?t=${m.start}`, { viewTransition: true })} /></div>;
 }

@@ -49,7 +49,7 @@ export function Login() {
       toast.success(mode === "signup" ? "Account created!" : "Welcome back!");
       // No navigate() needed on success — routes.tsx redirects away from
       // /login as soon as the auth state flips.
-      navigate("/");
+      navigate("/", { viewTransition: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Authentication failed");
     } finally {
@@ -92,7 +92,7 @@ export function Login() {
     try {
       await verifyMfa(mfaCode);
       toast.success("Welcome back!");
-      navigate("/");
+      navigate("/", { viewTransition: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Verification failed");
     } finally {
@@ -105,7 +105,7 @@ export function Login() {
   return (
     <main className="door">
       <div className="door-form">
-        <Link className="back" to="/"><ChevronLeft size={16} aria-hidden="true" /> Emphona</Link>
+        <Link viewTransition className="back" to="/"><ChevronLeft size={16} aria-hidden="true" /> Emphona</Link>
         {mfaRequired ? (
           <form onSubmit={handleVerifyMfa}>
             <h1>Enter your code</h1>

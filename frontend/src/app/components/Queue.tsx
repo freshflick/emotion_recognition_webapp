@@ -9,8 +9,13 @@ import { usePlayer } from "../lib/player";
 import { waiting, type QueueItem } from "../lib/queue";
 import { buildTrace } from "../lib/trace";
 import type { Emotion, Session } from "../utils/emotionEngine";
-import { Drum, reducedMotion } from "./Drum";
+import { Drum } from "./Drum";
+import { reducedMotion, useSettle } from "../lib/motion";
+import { ripple } from "../lib/field";
+import { tick } from "../lib/sound";
+import { Roll } from "./Roll";
 import { Scribe } from "./Scribe";
+import { Swap } from "./Swap";
 
 /**
  * The job, one line at a time: hear it, answer, move on. Works from the
@@ -32,6 +37,7 @@ export function Queue({ sessions }: { sessions: Session[] }) {
 
   const list = useRef<HTMLOListElement>(null);
   const key = now?.key;
+  useSettle(list, items.slice(0, 40).map((i) => i.key).join());
   useEffect(() => {
     const on = list.current?.querySelector<HTMLElement>(".is-on")?.parentElement;
     if (on) list.current?.scrollTo({ top: on.offsetTop - 60, behavior: "smooth" });
@@ -50,11 +56,10 @@ export function Queue({ sessions }: { sessions: Session[] }) {
   return (
     <section className="queue">
       <header>
-        <h1><Scribe shape="tremor" ink={["sad", "happy", "angry"]} delay={0.2}>{plural(items.length, "moment")}</Scribe> to hear</h1>
+        <h1><Scribe shape="tremor" ink={["sad", "happy", "angry"]} delay={0.2}><Roll value={items.length} /> {items.length === 1 ? "moment" : "moments"}</Scribe> to hear</h1>
         <p className="lead">{spoken(lengthOf(items.map((i) => i.moment)))} of listening, from {plural(count, "recording")}.</p>
       </header>
       <NowPlaying
-        key={now.session.id}
         item={now}
         asking={asking}
         autoplay={autoplay}
@@ -67,7 +72,7 @@ export function Queue({ sessions }: { sessions: Session[] }) {
       />
       <ol className="queue-list" ref={list}>
         {items.slice(0, 40).map((i) => (
-          <li key={i.key}>
+          <li key={i.key} data-key={i.key}>
             <button type="button" className={i.key === now.key ? "is-on" : undefined} aria-current={i.key === now.key || undefined} onClick={() => { setChosen(i.key); setAsking(false); }} style={{ "--tone": `var(--${i.moment.emotion})` } as React.CSSProperties}>
               <q>{i.moment.quote}</q>
               <small><span>{nameOf(i.session)}</span><time>{clock(i.moment.start)}</time></small>
@@ -94,7 +99,6 @@ function NowPlaying({ item, asking, autoplay, onAsk, onDone, onSkip }: {
   const { audio, playing, playRange, pause, seek, timeRef } = player;
   const moments = useMemo(() => findMoments(session), [session]);
   const trace = useMemo(() => buildTrace(session), [session.peaks, session.transcript, session.duration]);
-  const words = useRef<HTMLDivElement>(null);
   const canPlay = audio === "ready";
 
   // Turn the drum to the line, then play it if they're already listening.
@@ -106,19 +110,13 @@ function NowPlaying({ item, asking, autoplay, onAsk, onDone, onSkip }: {
     return () => void turn.kill();
   }, [moment.id, moment.start, moment.end, canPlay, autoplay, playRange, seek, timeRef]);
 
-  useEffect(() => {
-    if (reducedMotion() || !words.current) return;
-    const t = gsap.from(words.current.children, { y: 12, opacity: 0, duration: 0.45, stagger: 0.05, ease: "power2.out", clearProps: "all" });
-    return () => void t.revert();
-  }, [moment.id]);
-
   const play = useCallback(() => {
     if (playing) return pause();
     autoplay.current = true;
     playRange(moment.start, moment.end);
   }, [autoplay, moment.start, moment.end, pause, playRange, playing]);
-  const agree = useCallback(() => { mark(moment.id, { verdict: "right", heard: undefined }); onDone(); }, [mark, moment.id, onDone]);
-  const correct = useCallback((heard?: Emotion) => { mark(moment.id, { verdict: "wrong", heard }); onDone(); }, [mark, moment.id, onDone]);
+  const agree = useCallback(() => { mark(moment.id, { verdict: "right", heard: moment.emotion }); ripple(moment.emotion); tick(1.5); onDone(); }, [mark, moment.id, moment.emotion, onDone]);
+  const correct = useCallback((heard?: Emotion) => { mark(moment.id, { verdict: "wrong", heard }); ripple(heard ?? "neutral"); tick(0.8); onDone(); }, [mark, moment.id, onDone]);
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -140,14 +138,17 @@ function NowPlaying({ item, asking, autoplay, onAsk, onDone, onSkip }: {
   return (
     <div className="now-card" style={{ "--tone": `var(--${moment.emotion})` } as React.CSSProperties}>
       <div className="lit-room"><Drum trace={trace} moments={moments} timeRef={timeRef} activeId={moment.id} alwaysLit onSeek={() => {}} /></div>
-      <div className="now-words" ref={words}>
-        <p className="now-from"><Link to={`/r/${session.id}?t=${moment.start}`}>{nameOf(session)} <ArrowUpRight size={14} aria-hidden="true" /></Link><time>{clock(moment.start)}</time></p>
+      <div className="now-words">
+        <Swap id={item.key} className="now-quote">
+        <p className="now-from"><Link viewTransition to={`/r/${session.id}?t=${moment.start}`}>{nameOf(session)} <ArrowUpRight size={14} aria-hidden="true" /></Link><time>{clock(moment.start)}</time></p>
         <q className={`said said-${moment.emotion}`}>{moment.quote}</q>
         <p className="now-why"><b>{KIND_NAME[moment.kind]}.</b> {moment.because}</p>
+        </Swap>
         <div className="now-does">
           <button type="button" className="btn btn-pen btn-round" onClick={play} disabled={!canPlay} aria-label={playing ? "Pause" : "Play"}>
             {playing ? <Pause size={18} fill="currentColor" aria-hidden="true" /> : <Play size={18} fill="currentColor" aria-hidden="true" />}
           </button>
+          <Swap id={asking ? "ask" : "answer"} className="now-answers">
           {asking ? (
             <div className="ask" role="group" aria-label="What do you hear?">
               <span>What do you hear?</span>
@@ -163,6 +164,7 @@ function NowPlaying({ item, asking, autoplay, onAsk, onDone, onSkip }: {
               <button type="button" className="quiet" onClick={onSkip}><SkipForward size={15} aria-hidden="true" /> Skip</button>
             </>
           )}
+          </Swap>
         </div>
         {audio === "none" && <p className="mute small">No audio was kept for this one, so answer from the words.</p>}
         {audio === "failed" && <p className="mute small">The audio didn’t load. You can still open the recording.</p>}

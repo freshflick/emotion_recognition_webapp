@@ -14,7 +14,10 @@ VARIANTS = {
     "raw_no_fallback": (2.0, False, 0.0),
     "raw_learned_gate": (1.0, False, 0.0),
     "audio_focused": (1.0, False, 0.8),
+    "audio_unpadded": (1.0, False, 0.8),
 }
+# Variants whose Emotion2Vec classifier hears the clip without its padding.
+UNPADDED = {"audio_unpadded"}
 
 
 def ui_label(label):
@@ -113,7 +116,7 @@ def build_report(records, pipeline):
         "macro_recall_scope": "observed classes only",
         "variants": {
             name: {"audio_boost": boost, "use_text_fallback": fallback,
-                   "audio_classifier_blend": blend}
+                   "audio_classifier_blend": blend, "trim_padding": name in UNPADDED}
             for name, (boost, fallback, blend) in VARIANTS.items()
         },
         "metrics": metrics, "comparisons": comparisons,
@@ -150,7 +153,7 @@ def main():
             raise ValueError("Offline evaluation refuses USE_MOCK_MODEL; set it to false")
         from models import audio_utils, emotion_model, stt
         parameters = inspect.signature(emotion_model.predict).parameters
-        if not {"audio_boost", "use_text_fallback", "audio_classifier_blend"}.issubset(parameters):
+        if not {"audio_boost", "use_text_fallback", "audio_classifier_blend", "trim_padding"}.issubset(parameters):
             raise ValueError("emotion_model.predict must support audio fusion comparison options")
         if emotion_model.is_mock() or stt.is_mock():
             raise ValueError("Offline evaluation refuses mock models")
@@ -178,10 +181,11 @@ def main():
                 processed = audio_utils.enhance_audio(audio_utils.noise_gate(raw.clone(), threshold=0.01))
             predictions = {}
             for name, (boost, fallback, blend) in VARIANTS.items():
-                waveform = raw if name.startswith("raw_") or name == "audio_focused" else processed
+                waveform = raw if name.startswith("raw_") or name.startswith("audio_") else processed
                 result = emotion_model.predict(waveform.clone(), transcript,
                                                audio_boost=boost, use_text_fallback=fallback,
-                                               audio_classifier_blend=blend)
+                                               audio_classifier_blend=blend,
+                                               trim_padding=name in UNPADDED)
                 if result.get("mock"):
                     raise ValueError("Offline evaluation refuses mock predictions")
                 if result["top_label"] not in BACKEND_LABELS:

@@ -257,16 +257,12 @@ async def _prepare_upload(file: UploadFile, subject_sample: UploadFile | None):
     diarizer = await _enroll_subject(subject_sample)
 
     # A subject sample means several people are in the file, so use shorter
-    # windows (a single 8s window often straddles two speakers) and keep them
-    # unpadded so the speaker embedding isn't diluted by trailing silence.
-    if diarizer:
-        windows = audio_utils.split_into_windows(
-            waveform,
-            window_samples=int(UPLOAD_WINDOW_SECONDS * audio_utils.SAMPLE_RATE),
-            pad=False,
-        )
-    else:
-        windows = audio_utils.split_into_windows(waveform)
+    # pieces: a long one often straddles two speakers.
+    windows = await run_blocking(
+        audio_utils.split_at_pauses,
+        waveform,
+        int(UPLOAD_WINDOW_SECONDS * audio_utils.SAMPLE_RATE) if diarizer else audio_utils.MAX_AUDIO_SAMPLES,
+    )
     if not windows:
         raise HTTPException(status_code=400, detail="Audio file contains no samples")
     return raw_bytes, waveform, diarizer, windows

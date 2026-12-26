@@ -4,9 +4,9 @@ import type { Emotion } from "../utils/emotionEngine";
 import type { Moment } from "../lib/moments";
 import type { Span, Trace } from "../lib/trace";
 import { clock } from "../lib/format";
+import { field } from "../lib/field";
+import { reducedMotion } from "../lib/motion";
 import { tick } from "../lib/sound";
-
-export const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** How the drum is presented. Tween these freely; it redraws itself. */
 export interface Pose {
@@ -69,7 +69,7 @@ const PEN = 0.5;
 const SHADES = 6;
 const TONES: (Emotion | "ink")[] = ["ink", "neutral", "happy", "sad", "angry"];
 
-type Colours = Record<Emotion | "ink" | "paper" | "edge" | "line" | "pen" | "mute" | "bg", string>;
+type Colours = Record<Emotion | "ink" | "paper" | "edge" | "line" | "pen" | "mute" | "bg", string> & { lit: Record<Emotion, string> };
 
 function readColours(el: Element): Colours {
   const css = getComputedStyle(el);
@@ -86,8 +86,15 @@ function readColours(el: Element): Colours {
     pen: get("--pen"),
     mute: get("--mute"),
     bg: get("--bg"),
+    lit: { neutral: get("--neutral-lit"), happy: get("--happy-lit"), sad: get("--sad-lit"), angry: get("--angry-lit") },
   };
 }
+
+/**
+ * The same colour, gone. A canvas fades to "transparent" by way of black, which
+ * leaves a grey smudge around every light on pale paper.
+ */
+const clear = (hex: string) => `${hex}00`;
 
 /** Soot is never perfectly even, and neither is paper. */
 function makeGrain(ctx: CanvasRenderingContext2D): CanvasPattern | string {
@@ -151,6 +158,17 @@ export function Drum(props: Props) {
     let colours = readColours(el);
     let seenTime = -1;
     let slotAt = "";
+    /** Seconds per turn, and turns. Eased, so a growing recording never jumps. */
+    const scale = { turn: latest.current.trace.turn, turns: latest.current.trace.turns };
+    let scaledTo = latest.current.trace;
+    const rescale = () => {
+      const { trace: t, drawing } = latest.current;
+      if (t.turn === scaledTo.turn && t.turns === scaledTo.turns) return;
+      scaledTo = t;
+      gsap.killTweensOf(scale);
+      if (drawing && !reduced) gsap.to(scale, { turn: t.turn, turns: t.turns, duration: 1.1, ease: "power2.inOut", onUpdate: () => void (redraw.current = true) });
+      else Object.assign(scale, { turn: t.turn, turns: t.turns });
+    };
     let glide: gsap.core.Tween | null = null;
     let touched = false;
     let visible = true;
@@ -164,8 +182,8 @@ export function Drum(props: Props) {
     const glow = { from: "neutral" as Emotion, to: "neutral" as Emotion, p: 1 };
     const inLight = (paint: (colour: string, strength: number) => void) => {
       const strong = (e: Emotion) => (e === "neutral" ? 0.3 : 1);
-      if (glow.p < 1) paint(colours[glow.from], (1 - glow.p) * strong(glow.from));
-      paint(colours[glow.to], glow.p * strong(glow.to));
+      if (glow.p < 1) paint(colours.lit[glow.from], (1 - glow.p) * strong(glow.from));
+      paint(colours.lit[glow.to], glow.p * strong(glow.to));
     };
 
     const slotBox = () => {
@@ -178,7 +196,6 @@ export function Drum(props: Props) {
 
     /** Everything that depends on size and on how far the paper is unrolled. */
     const layout = () => {
-      const { trace: t } = latest.current;
       const f = paper.current.flat;
       const k = 1 - f;
       const small = W < 560;
@@ -192,7 +209,7 @@ export function Drum(props: Props) {
       const tilt = R * pose.tilt * k;
       const top = mix(H * pose.top, slot.y + 12, f);
       const bottom = mix(H * pose.bottom, slot.y + slot.h - 12, f);
-      const gap = (bottom - top - tilt * 0.6) / t.turns;
+      const gap = (bottom - top - tilt * 0.6) / scale.turns;
       return {
         f, k, R, length, tilt, top, bottom, gap, small,
         /** Everything drawn on a large drum is drawn a little heavier. */
@@ -207,18 +224,18 @@ export function Drum(props: Props) {
 
     /** Rotation of the drum: under the pen while wrapped, squared up when flat. */
     const rotation = (l: Layout, time: number) => {
-      const wrapped = TAU * (time / latest.current.trace.turn) - PEN;
+      const wrapped = TAU * (time / scale.turn) - PEN;
       const square = Math.PI + TAU * Math.round((wrapped - Math.PI) / TAU);
       return mix(wrapped, square, l.f);
     };
 
     const place = (l: Layout, time: number, spin: number) => {
-      const u = time / latest.current.trace.turn;
+      const u = time / scale.turn;
       const angle = wrap(TAU * u - spin);
       const bent = (angle / TAU) * l.bend;
       const x = l.bend < 0.001 ? l.cx + (angle / TAU) * l.length : l.cx + (l.length / l.bend) * Math.sin(bent);
       const front = Math.cos(bent);
-      const row = mix(u, Math.min(latest.current.trace.turns - 1, Math.floor(u)) + 0.5, l.f);
+      const row = mix(u, Math.min(scale.turns - 1, Math.floor(u)) + 0.5, l.f);
       const y = l.top + row * l.gap + l.tilt * front;
       return { x, y, front, angle };
     };
@@ -245,8 +262,8 @@ export function Drum(props: Props) {
         ctx.translate(l.cx, bottomY + l.tilt * 1.1);
         ctx.scale(1, 0.17);
         const shadow = ctx.createRadialGradient(0, 0, l.R * 0.6, 0, 0, l.R * 1.28);
-        shadow.addColorStop(0, `rgba(0,0,0,${dark ? 0.5 : 0.24})`);
-        shadow.addColorStop(1, "rgba(0,0,0,0)");
+        shadow.addColorStop(0, dark ? "rgba(0,0,0,.5)" : "rgba(40,72,58,.17)");
+        shadow.addColorStop(1, dark ? "rgba(0,0,0,0)" : "rgba(40,72,58,0)");
         ctx.fillStyle = shadow;
         ctx.beginPath();
         ctx.arc(0, 0, l.R * 1.28, 0, TAU);
@@ -259,7 +276,7 @@ export function Drum(props: Props) {
           const spread = Math.max(l.R * 1.05, Math.min(l.R * 1.75, l.cx - 2, W - l.cx - 2));
           const floor = ctx.createRadialGradient(0, 0, l.R * 0.5, 0, 0, spread);
           floor.addColorStop(0, colour);
-          floor.addColorStop(1, "transparent");
+          floor.addColorStop(1, clear(colour));
           ctx.save();
           ctx.translate(l.cx, bottomY + l.tilt * 0.9);
           ctx.scale(1, 0.15);
@@ -298,13 +315,15 @@ export function Drum(props: Props) {
       ctx.globalAlpha = 1;
       if (l.k > 0.01) {
         // Paper falls into shadow less than soot does.
-        const deep = isDark() ? 1 : 0.42;
+        const deep = isDark() ? 1 : 0.34;
+        // Shade on white paper is a cool green-grey, never plain black.
+        const dim = isDark() ? "0,0,0" : "44,74,62";
         const shade = ctx.createLinearGradient(left, 0, right, 0);
-        shade.addColorStop(0, `rgba(0,0,0,${0.66 * l.k * deep})`);
-        shade.addColorStop(lamp.x - 0.17, `rgba(0,0,0,${0.1 * l.k * deep})`);
+        shade.addColorStop(0, `rgba(${dim},${0.66 * l.k * deep})`);
+        shade.addColorStop(lamp.x - 0.17, `rgba(${dim},${0.1 * l.k * deep})`);
         shade.addColorStop(lamp.x, `rgba(255,246,228,${0.13 * l.k})`);
-        shade.addColorStop(lamp.x + 0.2, `rgba(0,0,0,${0.08 * l.k * deep})`);
-        shade.addColorStop(1, `rgba(0,0,0,${0.74 * l.k * deep})`);
+        shade.addColorStop(lamp.x + 0.2, `rgba(${dim},${0.08 * l.k * deep})`);
+        shade.addColorStop(1, `rgba(${dim},${0.74 * l.k * deep})`);
         ctx.fillStyle = shade;
         ctx.fill();
 
@@ -314,7 +333,7 @@ export function Drum(props: Props) {
             const inward = side === left ? 1 : -1;
             const rim = ctx.createLinearGradient(side, 0, side + inward * l.R * 0.24, 0);
             rim.addColorStop(0, colour);
-            rim.addColorStop(1, "transparent");
+            rim.addColorStop(1, clear(colour));
             ctx.globalAlpha = 0.4 * strength * l.k;
             ctx.fillStyle = rim;
             ctx.fill();
@@ -329,7 +348,7 @@ export function Drum(props: Props) {
         const lid = ctx.createLinearGradient(l.cx - l.R, 0, l.cx + l.R, 0);
         lid.addColorStop(0, "rgba(255,255,255,.03)");
         lid.addColorStop(lamp.x, "rgba(255,248,235,.24)");
-        lid.addColorStop(1, "rgba(0,0,0,.22)");
+        lid.addColorStop(1, isDark() ? "rgba(0,0,0,.22)" : "rgba(44,74,62,.14)");
         ctx.fillStyle = lid;
         ctx.fill();
         ctx.strokeStyle = "rgba(255,255,255,.12)";
@@ -353,16 +372,17 @@ export function Drum(props: Props) {
           ctx.lineTo(...onLid(angle, long ? 0.87 : 0.92));
           ctx.stroke();
         }
-        const { moments, trace: t } = latest.current;
+        const { moments } = latest.current;
         ctx.lineWidth = 4 * l.weight;
         moments.slice(0, Math.ceil(paper.current.lit)).forEach((m) => {
           if (m.start > written()) return;
-          const from = TAU * (m.start / t.turn) - spin;
-          const to = TAU * (Math.min(m.end, m.start + t.turn) / t.turn) - spin;
+          const from = TAU * (m.start / scale.turn) - spin;
+          const to = TAU * (Math.min(m.end, m.start + scale.turn) / scale.turn) - spin;
           ctx.strokeStyle = colours[m.emotion];
           ctx.globalAlpha = l.k;
           ctx.beginPath();
-          for (let i = 0; i <= 8; i++) ctx.lineTo(...onLid(mix(from, to, i / 8), 0.8));
+          const steps = Math.max(2, Math.ceil(Math.abs(to - from) / 0.07));
+          for (let i = 0; i <= steps; i++) ctx.lineTo(...onLid(mix(from, to, i / steps), 0.8));
           ctx.stroke();
         });
         ctx.globalAlpha = l.k;
@@ -385,7 +405,7 @@ export function Drum(props: Props) {
       ctx.lineWidth = 1;
       const { trace: t } = latest.current;
       for (let i = 0; i < 6; i++) {
-        const p = place(l, (i / 6) * t.turn, spin);
+        const p = place(l, (i / 6) * scale.turn, spin);
         if (p.front <= 0.05) continue;
         ctx.globalAlpha = p.front * (i === 0 ? 1 : 0.6);
         ctx.beginPath();
@@ -425,7 +445,7 @@ export function Drum(props: Props) {
         const shown = p.front > 0.02;
         const y = p.y + t.swing[i] * l.amp * (l.k > 0.5 ? 0.55 + 0.45 * p.front : 1);
         // Break where the row wraps round: the back of the drum, or the page edge.
-        const row = l.f > 0.02 ? Math.floor(time / t.turn) : 0;
+        const row = l.f > 0.02 ? Math.floor(time / scale.turn) : 0;
         if (shown && pShown && row === pRow && Math.abs(p.angle - pAngle) < Math.PI) {
           while (mark < marks.length && marks[mark].end <= time) mark++;
           while (span < spans.length && spans[span].end <= time) span++;
@@ -544,7 +564,7 @@ export function Drum(props: Props) {
       ctx.stroke();
       const glow = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, 20);
       glow.addColorStop(0, colours.pen);
-      glow.addColorStop(1, "transparent");
+      glow.addColorStop(1, clear(colours.pen));
       ctx.globalAlpha = 0.34;
       ctx.fillStyle = glow;
       ctx.fillRect(p.x - 20, p.y - 20, 40, 40);
@@ -595,11 +615,23 @@ export function Drum(props: Props) {
       if (latest.current.moments.some((m) => m.start > a && m.start <= b)) tick();
     };
 
-    const frame = (_: number, delta: number) => {
+    let told = 0;
+    const frame = (now: number, delta: number) => {
       if (!visible) return;
       const { timeRef, idle, trace: t } = latest.current;
       if (idle && !touched && !reduced) {
         timeRef.current = (timeRef.current + (Math.min(delta, 50) / 1000) * (t.turn / 26)) % t.duration;
+      }
+      rescale();
+      const box = el.getBoundingClientRect();
+      if (now - told > 0.25 && box.bottom > 0 && box.top < window.innerHeight) {
+        // The background hears sound coming from wherever the drum is.
+        told = now;
+        const l = layout();
+        field.tone = (halo || "neutral") === "neutral" && latest.current.drawing ? "pen" : halo || "neutral";
+        field.r = l.R * l.k + (W * 0.36) * l.f;
+        field.x = (box.left + l.cx) / window.innerWidth;
+        field.y = Math.min(0.95, (box.top + mix((l.top + l.bottom) / 2, H / 2, l.f)) / window.innerHeight);
       }
       if (latest.current.slotRef && paper.current.flat > 0) {
         // The window around the slot has its own animations, so keep up with it.
@@ -728,7 +760,8 @@ export function Drum(props: Props) {
     window.addEventListener("pointermove", shine, { passive: true });
     return () => {
       glide?.kill();
-      gsap.killTweensOf(paper.current);
+      gsap.killTweensOf([paper.current, scale, glow, lamp]);
+      field.r = 0;
       ro.disconnect();
       io.disconnect();
       mo.disconnect();

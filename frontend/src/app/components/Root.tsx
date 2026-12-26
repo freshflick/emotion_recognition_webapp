@@ -4,9 +4,9 @@ import { useMedia } from "../lib/useMedia";
 import { toast } from "sonner";
 import { useAnalysis, problemWith } from "../contexts/AnalysisContext";
 import { useSessions } from "../contexts/SessionsContext";
+import { Bar } from "./Bar";
 import { Dock } from "./Dock";
 import { Palette } from "./Palette";
-import { Sidebar } from "./Sidebar";
 
 /** Drop a recording on any page to start analysing it. */
 function DropAnywhere() {
@@ -37,7 +37,7 @@ function DropAnywhere() {
       const problem = problemWith(file);
       if (problem) return void toast.error(problem);
       start(file);
-      navigate("/upload");
+      navigate("/upload", { viewTransition: true });
     };
     window.addEventListener("dragenter", enter);
     window.addEventListener("dragleave", leave);
@@ -62,7 +62,7 @@ export function Root() {
   return (
     <div className="shell">
       <a className="skip" href="#main">Skip to content</a>
-      {wide && <Sidebar onSearch={search} />}
+      {wide && <Bar onSearch={search} />}
       <main id="main" className="page">
         {/* Results are only as real as the backend serving them. */}
         {isMock && <p className="notice">Test mode: transcripts and emotions are random placeholders, because the trained model isn’t loaded.</p>}

@@ -1,10 +1,13 @@
+import { learningOn, setLearning } from "../utils/emotionEngine";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { useTheme } from "next-themes";
+import { glide, motionChoice, setMotion } from "../lib/motion";
 import { toast } from "sonner";
 import { useAccent, type AccentColor } from "../contexts/AccentContext";
 import { useAuth } from "../contexts/AuthContext";
 import { useUser } from "../contexts/UserContext";
+import { fieldOn, setField } from "../lib/field";
 import { setSound, soundOn, tick } from "../lib/sound";
 import { supabase } from "../lib/supabase";
 import { LoadingPanel } from "./LoadingPanel";
@@ -97,7 +100,7 @@ export function Settings() {
       } else {
         toast.success("Password changed successfully");
         await signOut();
-        navigate("/login", { replace: true });
+        navigate("/login", { replace: true, viewTransition: true });
       }
     } catch (error) {
       toast.error("An unexpected error occurred");
@@ -218,6 +221,8 @@ export function Settings() {
   };
 
   const [sound, setSoundState] = useState(soundOn);
+  const [moving, setMoving] = useState(fieldOn);
+  const [learning, setLearningState] = useState(learningOn);
 
   return (
     <>
@@ -229,7 +234,7 @@ export function Settings() {
         <div className="setting-body">
           <div className="papers" role="radiogroup" aria-label="Paper">
             {PAPERS.map(({ value, label, note }) => (
-              <button key={value} type="button" role="radio" aria-checked={theme === value} className={`paper paper-${value}`} onClick={() => setTheme(value)}>
+              <button key={value} type="button" role="radio" aria-checked={theme === value} className={`paper paper-${value}`} onClick={() => glide(() => setTheme(value))}>
                 <svg viewBox="0 0 120 44" aria-hidden="true"><path d="M0 22h20l4-8 5 17 6-23 6 28 5-19 5 11 4-6h16l4-5 5 11 4-7h36" /></svg>
                 <b>{label}</b><small>{note}</small>
               </button>
@@ -243,9 +248,23 @@ export function Settings() {
               </button>
             ))}
           </fieldset>
+          <fieldset className="ask">
+            <legend>Motion</legend>
+            {([["device", "Same as my device"], ["full", "On"], ["less", "Off"]] as const).map(([value, label]) => (
+              <button key={value} type="button" className="chip" aria-pressed={motionChoice() === value} onClick={() => setMotion(value)}>{label}</button>
+            ))}
+          </fieldset>
           <label className="switch">
             <input type="checkbox" role="switch" checked={sound} onChange={(e) => { setSound(e.target.checked); setSoundState(e.target.checked); tick(); }} />
             <span><b>Sounds</b><small>A quiet tick when the pen passes a moment.</small></span>
+          </label>
+          <label className="switch">
+            <input type="checkbox" role="switch" checked={moving} onChange={(e) => { setField(e.target.checked); setMoving(e.target.checked); }} />
+            <span><b>Moving background</b><small>Characters that ripple with whatever is playing.</small></span>
+          </label>
+          <label className="switch">
+            <input type="checkbox" role="switch" checked={learning} onChange={(e) => { setLearning(e.target.checked); setLearningState(e.target.checked); }} />
+            <span><b>Learn from my answers</b><small>Adjusts readings to what you hear, once that’s shown to help.</small></span>
           </label>
         </div>
       </section>

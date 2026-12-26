@@ -4,7 +4,7 @@ import { gsap } from "gsap";
 import { House, Mic, Plus, Search, TextSearch } from "lucide-react";
 import { useAnalysis } from "../contexts/AnalysisContext";
 import { Account } from "./Account";
-import { reducedMotion } from "./Drum";
+import { reducedMotion } from "../lib/motion";
 
 const PLACES = [
   { to: "/", label: "Home", icon: House },
@@ -13,7 +13,7 @@ const PLACES = [
   { to: "/live", label: "Record", icon: Mic },
 ];
 
-/** The sidebar, for screens too narrow to hold one. */
+/** The bar, for screens too narrow to hold one. */
 export function Dock({ onSearch }: { onSearch: () => void }) {
   const { pathname } = useLocation();
   const { job } = useAnalysis();
@@ -49,7 +49,7 @@ export function Dock({ onSearch }: { onSearch: () => void }) {
         const busy = to === "/upload" && progress !== null;
         const text = busy ? `${Math.round(progress * 100)}%` : label;
         return (
-          <NavLink key={to} to={to} className={`dock-item ${on ? "is-on" : ""}`} aria-current={on ? "page" : undefined}>
+          <NavLink viewTransition key={to} to={to} className={`dock-item ${on ? "is-on" : ""}`} aria-current={on ? "page" : undefined}>
             {busy ? <span className="ring" style={{ "--p": progress } as React.CSSProperties} /> : <Icon size={19} strokeWidth={1.75} aria-hidden="true" />}
             <span>{text}</span>
           </NavLink>

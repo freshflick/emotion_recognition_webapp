@@ -10,7 +10,8 @@ import { SAMPLE } from "../../lib/sample";
 import type { Trace } from "../../lib/trace";
 import type { Emotion } from "../../utils/emotionEngine";
 import { Scribe } from "../Scribe";
-import { Drum, reducedMotion, type DrumHandle } from "../Drum";
+import { Drum, type DrumHandle } from "../Drum";
+import { reducedMotion } from "../../lib/motion";
 
 gsap.registerPlugin(ScrollTrigger, SplitText);
 
@@ -34,8 +35,8 @@ export function Story({ moments, trace, star }: { moments: Moment[]; trace: Trac
   useLayoutEffect(() => {
     const mm = gsap.matchMedia(root);
 
-    mm.add("(prefers-reduced-motion: no-preference)", () => {
-      const title = SplitText.create(".hero h1", { type: "words,chars", mask: "words", ignore: "svg" });
+    if (!reducedMotion()) mm.add("(min-width: 1px)", () => {
+      const title = SplitText.create(".hero .cut", { type: "words,chars", mask: "words" });
       gsap.timeline({ defaults: { ease: "power4.out" } })
         .from(title.chars, { yPercent: 110, duration: 1.1, stagger: 0.016 })
         .from(".hero-rest", { y: 18, opacity: 0, duration: 0.9, stagger: 0.08 }, 0.4)
@@ -111,7 +112,7 @@ export function Story({ moments, trace, star }: { moments: Moment[]; trace: Trac
         </div>
 
         <div className="hero">
-          <h1>Hear the part that <Scribe shape="tremor" ink={["sad", "happy", "angry"]} delay={0.9}>matters.</Scribe></h1>
+          <h1><span className="cut">Hear the part that</span> <Scribe shape="tremor" ink={["sad", "happy", "angry"]} delay={0.9}><span className="cut">matters.</span></Scribe></h1>
           <p className="hero-rest">Emphona listens to your interviews, calls and meetings, and marks the few lines worth hearing again.</p>
           <div className="actions hero-rest">
             <Link className="btn btn-ink btn-big" to="/login">Add a recording</Link>

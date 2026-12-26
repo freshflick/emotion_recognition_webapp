@@ -5,11 +5,14 @@ import { Check, FileAudio, Mic, Square, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { problemWith, useAnalysis, type Job } from "../contexts/AnalysisContext";
 import { useSessions } from "../contexts/SessionsContext";
-import { clock, plural, spoken } from "../lib/format";
+import { clock, spoken } from "../lib/format";
 import { findMoments } from "../lib/moments";
 import { buildTrace } from "../lib/trace";
 import { Drum } from "./Drum";
 import { LoadingPanel } from "./LoadingPanel";
+import { Roll } from "./Roll";
+import { Fold, Swap } from "./Swap";
+import { glide } from "../lib/motion";
 import { Scribe } from "./Scribe";
 
 const SUBJECT_SAMPLE_SECONDS = 5;
@@ -22,10 +25,14 @@ export function FileAnalysis() {
   const watching = useRef(false);
   useEffect(() => {
     if (job) watching.current = true;
-    else if (finished && watching.current) navigate(`/r/${finished}`, { replace: true });
+    else if (finished && watching.current) navigate(`/r/${finished}`, { replace: true, viewTransition: true });
   }, [job, finished, navigate]);
 
-  return job ? <Progress job={job} /> : <Choose />;
+  // Hold the last picture while the review opens, so nothing flashes in between.
+  const last = useRef(job);
+  if (job) last.current = job;
+  const shown = job ?? (finished && watching.current ? last.current : null);
+  return shown ? <Progress job={shown} /> : <Choose />;
 }
 
 function Choose() {
@@ -68,18 +75,18 @@ function Choose() {
           <label><input type="radio" name="who" checked={onePerson} onChange={() => setOnePerson(true)} /><span><b>One person</b><small>Needs five seconds of their voice. Everyone else is only transcribed.</small></span></label>
         </fieldset>
 
-        {onePerson && (
+        <Fold open={onePerson} className="choice-fold">
           <div className="choice-more">
             <SubjectSampleRecorder sample={sample} onSample={setSample} />
             <label className="field"><span>Their name, if you like</span><input value={name} maxLength={60} onChange={(e) => setName(e.target.value)} /></label>
           </div>
-        )}
+        </Fold>
 
         <button
           type="button"
           className="btn btn-ink"
           disabled={!file || offline || (onePerson && !sample)}
-          onClick={() => file && start(file, onePerson ? { subjectSample: sample, subjectName: name } : {})}
+          onClick={() => file && glide(() => start(file, onePerson ? { subjectSample: sample, subjectName: name } : {}))}
         >
           Analyse this recording
         </button>
@@ -92,17 +99,19 @@ function Choose() {
 }
 
 /** Clean paper, waiting for something to draw. */
+const BLANK = buildTrace({ peaks: new Array(240).fill(0), duration: 60, transcript: [] }, 7);
+
 function BlankDrum() {
-  const trace = useMemo(() => buildTrace({ peaks: new Array(240).fill(0), duration: 60, transcript: [] }, 7), []);
   const timeRef = useRef(0);
-  return <div className="lit-room"><Drum trace={trace} moments={[]} timeRef={timeRef} idle /></div>;
+  return <div className="lit-room"><Drum trace={BLANK} moments={[]} timeRef={timeRef} idle /></div>;
 }
 
 /** The pen draws the recording as each stretch is analysed. */
 function Progress({ job }: { job: Job }) {
   const { cancel } = useAnalysis();
   const { draft, windows, done, until } = job;
-  const trace = useMemo(() => buildTrace(draft), [draft.peaks, draft.duration]);
+  // Clean paper until the file has been opened, then the real recording.
+  const trace = useMemo(() => (windows ? buildTrace(draft) : BLANK), [windows, draft.peaks, draft.duration]);
   const moments = useMemo(() => findMoments(draft), [draft]);
   const timeRef = useRef(until);
 
@@ -118,23 +127,25 @@ function Progress({ job }: { job: Job }) {
     return () => void tween.kill();
   }, [until]);
 
-  const last = [...draft.transcript].reverse().find((t) => t.transcript.trim());
+  const latest = [...draft.transcript].reverse().find((t) => t.transcript.trim());
   return (
     <section className="stage">
-      {windows ? <div className="lit-room"><Drum trace={trace} moments={moments} timeRef={timeRef} drawing /></div> : <LoadingPanel title="Reading the file" description="The first one after a quiet spell can take a minute while the model wakes up." />}
+      <div className="lit-room"><Drum trace={trace} moments={moments} timeRef={timeRef} drawing /></div>
       <div className="stage-text">
-        <h1>{windows ? <Scribe key="on" shape="tremor" ink={["sad", "happy", "angry"]}>Listening</Scribe> : "Getting ready"}</h1>
-        <p className="mute">{job.file.name}</p>
-        {windows > 0 && (
-          <>
-            <p className="clock">{clock(until)} <span>of {clock(draft.duration)}</span></p>
-            <progress className="progress" max={windows} value={done} aria-label="Analysis progress" />
-            <p className="mute">{moments.length ? `${plural(moments.length, "moment")} so far.` : `${spoken(draft.duration)} to get through.`}</p>
-            {last && <blockquote className="latest">{last.transcript}</blockquote>}
-          </>
-        )}
+        <Swap id={windows ? "listening" : "opening"} className="stage-swap">
+          <h1>{windows ? <Scribe shape="tremor" ink={["sad", "happy", "angry"]}>Listening</Scribe> : "Opening the file"}</h1>
+          <p className="mute">{job.file.name}</p>
+          {windows > 0 ? (
+            <>
+              <p className="clock">{clock(until)} <span>of {clock(draft.duration)}</span></p>
+              <progress className="progress" max={windows} value={done} aria-label="Analysis progress" />
+              <p className="mute">{moments.length ? <><Roll value={moments.length} /> {moments.length === 1 ? "moment" : "moments"} so far.</> : `${spoken(draft.duration)} to get through.`}</p>
+              {latest && <Swap id={String(latest.timestamp)}><blockquote className="latest">{latest.transcript}</blockquote></Swap>}
+            </>
+          ) : <LoadingPanel title="Reading it in" description="The first one after a quiet spell can take a minute while the model wakes up." />}
+        </Swap>
         <p className="mute small">You can use the rest of the app while this runs. Keep the tab open.</p>
-        <button type="button" className="quiet" onClick={cancel}>Stop analysing</button>
+        <button type="button" className="quiet" onClick={() => glide(cancel)}>Stop analysing</button>
       </div>
     </section>
   );

@@ -33,7 +33,7 @@ export function ResetPassword() {
       if (error) throw new Error(error.message);
       toast.success("Password updated. Sign in with your new password.");
       await signOut();
-      navigate("/login", { replace: true });
+      navigate("/login", { replace: true, viewTransition: true });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not update password");
     } finally {

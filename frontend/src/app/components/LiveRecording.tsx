@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { Check, Mic, Pause, Play, Square } from "lucide-react";
 import { toast } from "sonner";
+import { gsap } from "gsap";
 import { LiveSession } from "../api/liveSession";
 import { labelToEmotion, toEmotionData } from "../api/adapters";
 import { useSessions } from "../contexts/SessionsContext";
@@ -10,8 +11,11 @@ import { buildTrace } from "../lib/trace";
 import {
   addSession, calculateSessionSummary, PEAKS_PER_SEC, type EmotionData, type Emotion,
 } from "../utils/emotionEngine";
-import { Drum } from "./Drum";
+import { hear, ripple } from "../lib/field";
+import { holdMotion, reducedMotion } from "../lib/motion";
+import { Drum, type DrumHandle } from "./Drum";
 import { LoadingPanel } from "./LoadingPanel";
+import { Fold, Swap } from "./Swap";
 import { Scribe } from "./Scribe";
 
 const KEEP_AUDIO_KEY = "emphona-keep-audio";
@@ -36,6 +40,9 @@ export function LiveRecording() {
   const { health, isCheckingHealth, refreshSessions } = useSessions();
   const [isRecording, setIsRecording] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
+  /** Pressed start, not yet listening. Recording a voice connects too, but stays put. */
+  const [isStarting, setIsStarting] = useState(false);
+  const [calledUp, setCalledUp] = useState<number | null>(null);
   const [isPaused, setIsPaused] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -179,6 +186,7 @@ export function LiveRecording() {
           const analysed = toEmotionData(elapsed, text, emotion, speaker, speakerConfidence, end);
           reading = analysed;
           setEmotionData((prev) => [...prev, analysed]);
+          ripple(analysed.dominantEmotion);
 
           // Rolling window average, kept in a ref rather than state — this is
           // an internal computation input, not something the UI renders
@@ -290,6 +298,7 @@ export function LiveRecording() {
 
   const enrollSpeaker = async (speakerIndex: number) => {
     setIsConnecting(true);
+    setCalledUp(speakerIndex);
     try {
       const session = await connectSession();
       setIsConnecting(false);
@@ -314,6 +323,7 @@ export function LiveRecording() {
       setIsConnecting(false);
       setEnrollingSpeaker(null);
       setEnrollmentSeconds(0);
+      setCalledUp(null);
     }
   };
 
@@ -335,6 +345,7 @@ export function LiveRecording() {
     }
 
     setIsConnecting(true);
+    setIsStarting(true);
     setEmotionData([]);
     windowEmotionDataRef.current = [];
     setTranscript([]);
@@ -351,6 +362,7 @@ export function LiveRecording() {
       session?.teardown();
       sessionRef.current = null;
       setIsConnecting(false);
+      setIsStarting(false);
       handleConnectionError(err);
       return;
     }
@@ -358,7 +370,9 @@ export function LiveRecording() {
     startTimeRef.current = Date.now();
     pausedTimeRef.current = 0;
     setIsConnecting(false);
+    setIsStarting(false);
     setIsRecording(true);
+    ripple("pen");
     setIsPaused(false);
   };
 
@@ -388,11 +402,11 @@ export function LiveRecording() {
 
     setIsRecording(false);
     setIsPaused(false);
-    setIsSaving(false);
     setIsProcessing(false);
 
     if (emotionData.length === 0) {
       // An empty session is discarded completely and returns to a fresh state.
+      setIsSaving(false);
       setDuration(0);
       setPeaks([]);
       setEmotionData([]);
@@ -441,7 +455,7 @@ export function LiveRecording() {
     } else {
       toast.warning("Analysis complete, but it could not be saved to the server");
     }
-    navigate(`/r/${id}`);
+    navigate(`/r/${id}`, { viewTransition: true });
   };
   stopRecordingRef.current = stopRecording;
 
@@ -452,8 +466,11 @@ export function LiveRecording() {
     [peaks, drawn],
   );
   const spans = useMemo(() => emotionData.map((l) => ({ start: l.timestamp, end: l.end ?? l.timestamp + 4, emotion: l.dominantEmotion })), [emotionData]);
+  const drum = useRef<DrumHandle>(null);
+  const room = useRef<HTMLDivElement>(null);
   const pen = useRef(0);
-  pen.current = Math.max(0, drawn - 0.05);
+  const reach = useRef(0);
+  reach.current = drawn;
 
   const isActive = isRecording && !isPaused;
   const needsVoices = expectedSpeakers > 1 && enrolledSpeakers.length !== expectedSpeakers;
@@ -461,28 +478,68 @@ export function LiveRecording() {
   const busy = isConnecting || enrollingSpeaker !== null;
   const [turn, hint] = turnText(isSpeaking, isProcessing, lastSpeaker ?? (subjectName.trim() || null));
 
+  const phase = isSaving ? "saving" : isRecording ? "recording" : isStarting ? "connecting" : "setup";
+
+  const underWay = phase !== "setup";
+  useEffect(() => {
+    if (!underWay) return;
+    holdMotion(true);
+    return () => holdMotion(false);
+  }, [underWay]);
+
+  // Loudness arrives four times a second. The pen runs on its own clock just
+  // behind it, and the light round the drum breathes with the voice.
+  useEffect(() => {
+    if (!isActive) return;
+    let level = 0;
+    const step = (_: number, delta: number) => {
+      pen.current = Math.min(Math.max(pen.current + Math.min(delta, 100) / 1000, reach.current - 0.9), Math.max(0, reach.current - 0.04));
+      const heard = Math.min(1, Math.sqrt(levelRef.current) * 1.15);
+      level += (heard - level) * (heard > level ? 0.35 : 0.08);
+      room.current?.style.setProperty("--level", level.toFixed(3));
+      hear(level);
+    };
+    gsap.ticker.add(step);
+    return () => {
+      gsap.ticker.remove(step);
+      room.current?.style.setProperty("--level", "0");
+    };
+  }, [isActive]);
+  useEffect(() => {
+    if (!peaks.length) pen.current = 0;
+  }, [peaks.length]);
+
+  // Pausing takes the ink down rather than freezing the picture.
+  useEffect(() => {
+    const handle = drum.current;
+    if (!handle) return;
+    const t = gsap.to(handle.pose, { ink: isPaused || phase === "saving" ? 0.32 : 1, duration: reducedMotion() ? 0 : 0.6, ease: "power2.inOut", onUpdate: handle.refresh });
+    return () => void t.kill();
+  }, [isPaused, phase]);
+
+  const [title, lead]: [React.ReactNode, string] =
+    phase === "setup" ? [<>Record a <Scribe ink="angry">conversation</Scribe></>, "Ask everyone in the room first. You’ll get the same review as an uploaded file."]
+    : phase === "connecting" ? ["Getting ready", "Waking the model and your microphone."]
+    : phase === "saving" ? ["Saving your recording", "The last turn is being read. Your review opens next."]
+    : isPaused ? ["Paused", "Nothing is being recorded."]
+    : [turn, hint];
+
   return (
     <>
-      <header className="head-block">
-        <h1>{isRecording ? (isPaused ? "Paused" : turn) : <>Record a <Scribe ink="angry">conversation</Scribe></>}</h1>
-        <p className="lead" role="status">{isRecording ? (isPaused ? "Nothing is being recorded." : hint) : "Ask everyone in the room first. You’ll get the same review as an uploaded file."}</p>
-      </header>
+      <Swap id={phase === "recording" ? `${isPaused}-${turn}` : phase} className="head-block">
+        <h1>{title}</h1>
+        <p className="lead" role="status">{lead}</p>
+      </Swap>
 
       {offline && <p className="notice is-bad">The analysis service can’t be reached. Check your connection and reload the page.</p>}
-      {(isSaving || isConnecting) && (
-        <LoadingPanel
-          title={isSaving ? "Saving your recording" : "Connecting"}
-          description={isSaving ? "The last turn is being read. Your review opens next." : "The first recording after a quiet spell can take a minute while the model wakes up."}
-        />
-      )}
 
       <section className="live">
-        <div className="live-drum lit-room">
-          <Drum trace={trace} moments={[]} spans={spans} tinted timeRef={pen} drawing />
+        <div className={`live-drum lit-room ${isActive ? "is-live" : ""}`} ref={room}>
+          <Drum handle={drum} trace={trace} moments={[]} spans={spans} tinted timeRef={pen} drawing />
         </div>
 
-        <div className="live-side">
-          {!isRecording ? (
+        <Swap id={phase} className="live-side">
+          {phase === "setup" && (
             <>
               <fieldset className="ask">
                 <legend>How many people?</legend>
@@ -491,37 +548,35 @@ export function LiveRecording() {
                 ))}
               </fieldset>
 
-              {expectedSpeakers > 1 && (
+              <Fold open={expectedSpeakers > 1}>
                 <div className="voices">
                   <p className="mute small">Each person reads anything aloud for five seconds, so their lines can be told apart.</p>
-                  {Array.from({ length: expectedSpeakers }, (_, index) => {
+                  {Array.from({ length: Math.max(2, expectedSpeakers) }, (_, index) => {
                     const enrolled = enrolledSpeakers.includes(index);
                     const enrolling = enrollingSpeaker === index;
                     return (
-                      <button key={index} type="button" className="voice" disabled={busy} onClick={() => void enrollSpeaker(index)}>
+                      <button key={index} type="button" className={`voice ${enrolling ? "is-on" : ""} ${enrolled ? "is-done" : ""}`} disabled={busy} onClick={() => void enrollSpeaker(index)}>
                         <span>Speaker {index + 1}</span>
-                        <span>{enrolling ? `Speak now, ${enrollmentSeconds}s` : enrolled ? <><Check size={15} aria-hidden="true" /> Ready</> : "Record voice"}</span>
+                        <span>{enrolling ? `Speak now, ${enrollmentSeconds}s` : calledUp === index ? "Connecting" : enrolled ? <><Check size={15} aria-hidden="true" /> Ready</> : "Record voice"}</span>
                       </button>
                     );
                   })}
                 </div>
-              )}
+              </Fold>
 
               {/* Only once everyone is enrolled: until then the numbers aren't stable. */}
-              {expectedSpeakers > 1 && !needsVoices && (
-                <>
-                  <fieldset className="ask">
-                    <legend>Whose feelings?</legend>
-                    <button type="button" className="chip" aria-pressed={subjectIndex === null} onClick={() => setSubjectIndex(null)}>Everyone</button>
-                    {Array.from({ length: expectedSpeakers }, (_, index) => (
-                      <button key={index} type="button" className="chip" aria-pressed={subjectIndex === index} onClick={() => setSubjectIndex(index)}>Speaker {index + 1}</button>
-                    ))}
-                  </fieldset>
-                  {subjectIndex !== null && (
-                    <label className="field"><span>Their name, if you like</span><input value={subjectName} maxLength={60} onChange={(e) => setSubjectName(e.target.value)} /></label>
-                  )}
-                </>
-              )}
+              <Fold open={expectedSpeakers > 1 && !needsVoices}>
+                <fieldset className="ask">
+                  <legend>Whose feelings?</legend>
+                  <button type="button" className="chip" aria-pressed={subjectIndex === null} onClick={() => setSubjectIndex(null)}>Everyone</button>
+                  {Array.from({ length: expectedSpeakers }, (_, index) => (
+                    <button key={index} type="button" className="chip" aria-pressed={subjectIndex === index} onClick={() => setSubjectIndex(index)}>Speaker {index + 1}</button>
+                  ))}
+                </fieldset>
+                <Fold open={subjectIndex !== null}>
+                  <label className="field"><span>Their name, if you like</span><input value={subjectName} maxLength={60} onChange={(e) => setSubjectName(e.target.value)} /></label>
+                </Fold>
+              </Fold>
 
               <label className="switch">
                 <input
@@ -538,54 +593,57 @@ export function LiveRecording() {
                 <span><b>Keep the audio</b><small>{keepAudio ? "Stored with your account, so you can replay moments." : "Only the transcript and scores will be saved."}</small></span>
               </label>
 
-              <button type="button" className="btn btn-pen" onClick={() => void startRecording()} disabled={busy || offline || isCheckingHealth || needsVoices}>
+              <button type="button" className="btn btn-pen btn-big" onClick={() => void startRecording()} disabled={busy || offline || isCheckingHealth || needsVoices}>
                 <Mic size={17} aria-hidden="true" /> {needsVoices ? "Record every voice first" : "Start recording"}
               </button>
             </>
-          ) : (
+          )}
+
+          {phase === "connecting" && <LoadingPanel title="Connecting" description="The first recording after a quiet spell can take a minute." />}
+          {phase === "saving" && <LoadingPanel title="Finishing the last turn" description={`${clock(duration)} recorded.`} />}
+
+          {phase === "recording" && (
             <>
-              <p className="live-clock">{clock(duration)}</p>
+              <p className={`live-clock ${isPaused ? "is-paused" : ""}`}><i aria-hidden="true" />{clock(duration)}</p>
               <div className="actions">
-                <button type="button" className="btn" onClick={isPaused ? resumeRecording : pauseRecording} disabled={isSaving}>
-                  {isPaused ? <><Play size={16} aria-hidden="true" /> Resume</> : <><Pause size={16} aria-hidden="true" /> Pause</>}
+                <button type="button" className="btn" onClick={isPaused ? resumeRecording : pauseRecording}>
+                  <span className="flip" key={String(isPaused)}>{isPaused ? <><Play size={16} aria-hidden="true" /> Resume</> : <><Pause size={16} aria-hidden="true" /> Pause</>}</span>
                 </button>
-                <button type="button" className="btn btn-ink" onClick={() => void stopRecording()} disabled={isSaving}><Square size={15} aria-hidden="true" /> Stop and save</button>
+                <button type="button" className="btn btn-ink" onClick={() => void stopRecording()}><Square size={15} aria-hidden="true" /> Stop and save</button>
               </div>
-              <NowSounds now={currentEmotion} live={isPreviewing} />
-              {latency.final != null && (
+              <Swap id={String(currentEmotion !== null)}><NowSounds now={currentEmotion} live={isPreviewing} /></Swap>
+              <Fold open={latency.final != null}>
                 <details className="mute small">
-                  <summary>Last turn took {(latency.final / 1000).toFixed(1)}s to read</summary>
+                  <summary>Last turn took {((latency.final ?? 0) / 1000).toFixed(1)}s to read</summary>
                   <dl className="timings">
                     {([["Microphone", latency.microphone], ["Connection", latency.connection], ["Live words", latency["preview-transcript"]], ["Live emotion", latency["preview-emotion"]]] as const).map(([label, ms]) => (
                       <div key={label}><dt>{label}</dt><dd>{ms == null ? "Not yet" : `${Math.round(ms)} ms`}</dd></div>
                     ))}
                   </dl>
                 </details>
-              )}
+              </Fold>
             </>
           )}
-        </div>
+        </Swap>
       </section>
 
-      {isRecording && (
-        <section>
-          <h2>What’s being said</h2>
-          <div className="live-lines" ref={transcriptScrollRef}>
-            {transcript.length === 0 && !partialTranscript && <p className="mute">Words appear here as people speak.</p>}
-            {transcript.map((entry, i) => (
-              <p key={i} className={entry.isSubject ? undefined : "is-other"}>
-                <time>{clock(entry.time)}</time>
-                <span>
-                  {expectedSpeakers > 1 && entry.speaker && <b>{entry.speaker}</b>}
-                  <span className={entry.emotion ? "under" : undefined} style={entry.emotion ? ({ "--tone": `var(--${entry.emotion})` } as React.CSSProperties) : undefined}>{entry.text}</span>
-                  {entry.emotion && <span className="sr-only"> ({EMOTION_NAME[entry.emotion]})</span>}
-                </span>
-              </p>
-            ))}
-            {partialTranscript && isActive && <p className="is-other"><time>Now</time><span>{partialTranscript}</span></p>}
-          </div>
-        </section>
-      )}
+      <Fold open={phase === "recording" || phase === "saving"} className="live-said">
+        <h2>What’s being said</h2>
+        <div className="live-lines" ref={transcriptScrollRef}>
+          {transcript.length === 0 && !partialTranscript && <p className="mute"><span /><span>Words appear here as people speak.</span></p>}
+          {transcript.map((entry, i) => (
+            <p key={i} className={`said-line ${entry.isSubject ? "" : "is-other"}`}>
+              <time>{clock(entry.time)}</time>
+              <span>
+                {expectedSpeakers > 1 && entry.speaker && <b>{entry.speaker}</b>}
+                <span className={entry.emotion ? "under" : undefined} style={entry.emotion ? ({ "--tone": `var(--${entry.emotion})` } as React.CSSProperties) : undefined}>{entry.text}</span>
+                {entry.emotion && <span className="sr-only"> ({EMOTION_NAME[entry.emotion]})</span>}
+              </span>
+            </p>
+          ))}
+          {partialTranscript && isActive && <p className="is-other is-forming"><time>Now</time><span>{partialTranscript}</span></p>}
+        </div>
+      </Fold>
     </>
   );
 }
@@ -596,7 +654,7 @@ function NowSounds({ now, live }: { now: EmotionData | null; live: boolean }) {
   const top = (Object.entries(now.fused) as [Emotion, number][]).reduce((a, b) => (a[1] > b[1] ? a : b));
   return (
     <div className="now" style={{ "--tone": `var(--${top[0]})` } as React.CSSProperties}>
-      <p><span className="mute">{live ? "Sounds, so far," : "Sounds"}</span> <span className="under">{EMOTION_NAME[top[0]].toLowerCase()}</span></p>
+      <p><span className="mute">{live ? "Sounds, so far," : "Sounds"}</span> <span className="under flip" key={top[0]}>{EMOTION_NAME[top[0]].toLowerCase()}</span></p>
       <dl className="signals">
         {(Object.entries(now.fused) as [Emotion, number][]).map(([e, v]) => (
           <div key={e}>

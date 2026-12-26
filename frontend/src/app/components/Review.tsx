@@ -6,6 +6,7 @@ import { useSessions } from "../contexts/SessionsContext";
 import { clock, day, EMOTION_NAME, EMOTIONS, nameOf, spoken } from "../lib/format";
 import { useMarks } from "../lib/marks";
 import { findMoments, heardAs, keyOf, lengthOf, summarise, type Moment } from "../lib/moments";
+import { useSettle } from "../lib/motion";
 import { usePlayer } from "../lib/player";
 import { SAMPLE } from "../lib/sample";
 import { buildTrace, spansOf } from "../lib/trace";
@@ -13,6 +14,7 @@ import { useSessionStore, type Session, type TranscriptEntry } from "../utils/em
 import { Drum, type DrumHandle } from "./Drum";
 import { LoadingPanel } from "./LoadingPanel";
 import { MomentCard } from "./MomentCard";
+import { Roll } from "./Roll";
 
 const SPEEDS = [1, 1.5, 2];
 
@@ -26,7 +28,7 @@ export function Review() {
     <div className="empty">
       <h1>That recording isn’t here</h1>
       <p>It may have been deleted, or it belongs to another account.</p>
-      <Link className="btn" to="/">Back to recordings</Link>
+      <Link viewTransition className="btn" to="/">Back to recordings</Link>
     </div>
   );
 }
@@ -60,9 +62,9 @@ function Sheet({ session, onLocal, sample = false }: { session: Session; onLocal
       seek(t);
       const m = moments.find((x) => Math.abs(x.start - t) < 1);
       if (m) setActive(m.id);
-      setParams({}, { replace: true });
+      setParams({}, { replace: true, viewTransition: true });
     }
-    const wait = setTimeout(() => drum.current?.unroll(1), 320);
+    const wait = setTimeout(() => drum.current?.unroll(1), 460);
     return () => clearTimeout(wait);
     // Only on arrival.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -103,6 +105,8 @@ function Sheet({ session, onLocal, sample = false }: { session: Session; onLocal
     return () => window.removeEventListener("keydown", key);
   }, [canPlay, step, toggle]);
 
+  const list = useRef<HTMLOListElement>(null);
+  useSettle(list, moments.map((m) => m.id).join());
   const name = nameOf(session);
   const checked = moments.filter((m) => session.marks?.[m.id]?.verdict).length;
   const activeMoment = moments.find((m) => m.id === active);
@@ -133,7 +137,7 @@ function Sheet({ session, onLocal, sample = false }: { session: Session; onLocal
   return (
     <article className="bench">
       <header className="bench-head">
-        <Link className="back" to="/"><ChevronLeft size={16} aria-hidden="true" /> {sample ? "Back" : "Home"}</Link>
+        <Link viewTransition className="back" to="/"><ChevronLeft size={16} aria-hidden="true" /> {sample ? "Back" : "Home"}</Link>
         <Title key={session.id} name={name} onSave={rename} fixed={sample} />
         <p className="lead">{summarise(session, moments)}</p>
         <p className="facts">
@@ -214,10 +218,10 @@ function Sheet({ session, onLocal, sample = false }: { session: Session; onLocal
       </div>
 
       <aside className="bench-side" aria-label="Moments">
-        <header><h2>Moments</h2>{moments.length > 0 && <span>{checked} of {moments.length} checked</span>}</header>
+        <header><h2>Moments</h2>{moments.length > 0 && <span><Roll value={checked} /> of {moments.length} checked</span>}</header>
         {moments.length > 0 && <progress className="progress" max={moments.length} value={checked} aria-label="Moments checked" />}
         {moments.length ? (
-          <ol className="moments">
+          <ol className="moments" ref={list}>
             {moments.map((m, i) => (
               <MomentCard
                 key={m.id}

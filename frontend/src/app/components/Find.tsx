@@ -19,7 +19,7 @@ export function Find() {
   const words = useMemo(() => tellingWords(lines), [lines]);
   const hits = useMemo(() => search(lines, query), [lines, query]);
   const usual = useMemo(() => mixOf(lines), [lines]);
-  const ask = (q: string) => setParams(q ? { q } : {}, { replace: true });
+  const ask = (q: string) => setParams(q ? { q } : {}, { replace: true, viewTransition: true });
 
   return (
     <>
@@ -120,7 +120,7 @@ function Hits({ hits, query }: { hits: Hit[]; query: string }) {
           <ul>
             {group.map(({ session, line, emotion }) => (
               <li key={line.timestamp}>
-                <Link to={`/r/${session.id}?t=${line.timestamp}`} className="hit">
+                <Link viewTransition to={`/r/${session.id}?t=${line.timestamp}`} className="hit">
                   <time>{clock(line.timestamp)}</time>
                   <span className="hit-text"><Highlight text={line.transcript ?? ""} query={query} tone={emotion} /></span>
                   <small>{EMOTION_NAME[emotion]}</small>

@@ -80,6 +80,30 @@ People can mark, remove, annotate and correct lines. Corrections replace the lab
 on screen and in exports, and Patterns reports how often the listener agreed. These
 thresholds are hand-chosen starting points, not values tuned on labeled data.
 
+### Learning From Answers
+
+`lib/tune.ts` fits one correction per emotion from the lines someone has answered.
+It needs 12 answers, and is used only when it matches more of them than the model
+alone, measured on answers held out of the fit. It runs in the browser when
+recordings load, never changes what is stored, and can be turned off in Settings.
+Patterns shows both scores. Answers come from marked lines, which are not a random
+sample, so read these scores as agreement on hard lines, not overall accuracy.
+
+### Patterns and Reports
+
+`lib/insight.ts` works out the numbers and `components/charts/` draws them, one
+form per question: ridgelines for how a recording moves, a flow for words against
+voice, dumbbells for topics, small lines for change over recordings (four or more),
+and a dot plot for how often the listener agreed. `lib/report.ts` draws the PDF,
+and Reports previews its first page. PDFs use a built-in font that covers Western
+European text only.
+
+### Motion
+
+`lib/motion.ts` holds the page transitions and the motion setting, which follows the
+device unless changed in Settings. `SoundField.tsx` draws the moving background; it
+follows the drum, stays clear of text and holds still when motion is off.
+
 **Find** (`lib/terms.ts`) compares the lines containing a word with every other line
 across all recordings. The sample interview (`lib/sample.ts`) is fictional and its
 scores were written by hand.
@@ -316,9 +340,9 @@ The backend root `/` is not a webpage and returns `{"detail":"Not Found"}`.
 
 Uploads support formats decodable by ffmpeg, including WAV, MP3, M4A, OGG,
 FLAC, and WebM. The upload limit is 50 MiB; subject samples are limited to 10 MiB.
-Audio is decoded to 16 kHz mono and split into model windows. The normal window
-size is eight seconds; subject-enrolled uploads use `UPLOAD_WINDOW_SECONDS`
-(four seconds by default).
+Audio is decoded to 16 kHz mono and cut into pieces of at most eight seconds, or
+`UPLOAD_WINDOW_SECONDS` with an enrolled subject. Each cut goes to the quietest
+quarter second in the second half of that length, so sentences are rarely split.
 
 Uploads are rejected if the first two minutes contain no detectable speech
 (or the entire clip for shorter files). This check runs before subject enrollment and emotion analysis.
@@ -474,6 +498,7 @@ permissions, live captions, finalization, and saved reports in the browser.
 | `MAX_LIVE_SESSION_SECS` | `1500`; live WebSocket closes cleanly at 25 minutes, before Modal's 30-minute request timeout |
 | `AUDIO_MODALITY_BOOST` | `1.0`; leaves the learned audio/text gate unboosted |
 | `EMOTION2VEC_CLASSIFIER_BLEND` | `0.8`; gives Emotion2Vec's native four-class projection most of the final blend |
+| `EMOTION2VEC_TRIM_PADDING` | `true`; Emotion2Vec's own classifier hears a clip without its trailing padding. Compare `audio_unpadded` with `audio_focused` in the offline evaluation |
 | `USE_TEXT_EMOTION_FALLBACK` | `false`; keyword fallback is opt-in |
 | `NEUTRAL_LOGIT_ADJUSTMENT` / `ANGRY_LOGIT_ADJUSTMENT` / `FRUSTRATED_LOGIT_ADJUSTMENT` | `-0.15` / `-0.25` / `-0.10`; small additive inference calibration |
 | `PREVIEW_INTERVAL_SECS` / `PREVIEW_MIN_SECS` | `0.8` / `0.5`; preview timing |

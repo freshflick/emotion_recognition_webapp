@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { gsap } from "gsap";
 import { getReportAudio } from "../api/client";
 import { PEAKS_PER_SEC, type Session } from "../utils/emotionEngine";
+import { hear } from "./field";
 import { audioContext } from "./sound";
 
 /** Audio for files analysed in this tab, so replay never waits on the server. */
@@ -180,6 +181,7 @@ export function usePlayer(session: Session | null): Player {
       const el = media.current;
       timeRef.current = el ? el.currentTime : timeRef.current + (Math.min(delta, 100) / 1000) * rateRef.current;
       hum.current?.follow(timeRef.current);
+      hear(((session?.peaks?.[Math.floor(timeRef.current * PEAKS_PER_SEC)] ?? 0) / 100) * 0.85);
       if (now - shown > 0.12) {
         shown = now;
         setTime(timeRef.current);
@@ -188,7 +190,7 @@ export function usePlayer(session: Session | null): Player {
     };
     gsap.ticker.add(step);
     return () => gsap.ticker.remove(step);
-  }, [playing, duration, pause]);
+  }, [playing, duration, pause, session]);
 
   useEffect(() => pause, [pause, id]);
 

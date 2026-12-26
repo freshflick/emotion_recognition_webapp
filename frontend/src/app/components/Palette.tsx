@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { Command } from "cmdk";
 import { useTheme } from "next-themes";
+import { glide } from "../lib/motion";
 import { AudioLines, ChartNoAxesColumn, CornerDownLeft, FileText, House, Mic, Moon, Search, Sun, Upload } from "lucide-react";
 import { clock, day, nameOf } from "../lib/format";
 import { allLines, search } from "../lib/terms";
@@ -44,7 +45,7 @@ export function Palette({ open, onOpenChange }: { open: boolean; onOpenChange: (
   const places = PLACES.filter((p) => !q || p.label.toLowerCase().includes(q));
   const go = (to: string) => {
     onOpenChange(false);
-    navigate(to);
+    navigate(to, { viewTransition: true });
   };
   const dark = resolvedTheme === "dark";
   const themeLabel = dark ? "Switch to chart paper" : "Switch to smoked paper";
@@ -88,7 +89,7 @@ export function Palette({ open, onOpenChange }: { open: boolean; onOpenChange: (
                   <Command.Item key={to} value={`p-${to}`} onSelect={() => go(to)}><Icon size={16} aria-hidden="true" /><span>{label}</span></Command.Item>
                 ))}
                 {themeLabel.toLowerCase().includes(q) && (
-                  <Command.Item value="theme" onSelect={() => { setTheme(dark ? "light" : "dark"); onOpenChange(false); }}>
+                  <Command.Item value="theme" onSelect={() => { onOpenChange(false); glide(() => setTheme(dark ? "light" : "dark")); }}>
                     {dark ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}<span>{themeLabel}</span>
                   </Command.Item>
                 )}
