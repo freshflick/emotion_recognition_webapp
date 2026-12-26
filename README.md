@@ -1,9 +1,10 @@
 # Emphona
 
-Emphona is a multimodal speech emotion recognition application with a React
-frontend, a FastAPI inference backend, and Supabase authentication and persistence.
-It supports live microphone analysis, audio uploads, transcripts, saved reports,
-and emotion analytics. This README is the shared frontend, backend, and deployment
+Emphona finds the few lines of an interview, call or meeting that are worth
+hearing again. It reads the voice and the words separately, marks where they
+disagree, where the mood changes and what stands out, and lets you replay, correct
+and annotate each one. It has a React frontend, a FastAPI inference backend, and
+Supabase authentication and persistence. This README is the shared frontend, backend, and deployment
 guide; commands run from the repository root unless stated otherwise.
 
 ## Use The Hosted App
@@ -47,7 +48,7 @@ secret key. The browser uses only the Supabase publishable key.
 
 | Component | Model / technology |
 | --- | --- |
-| Frontend | React, TypeScript, Vite, Recharts |
+| Frontend | React, TypeScript, Vite, GSAP |
 | Backend | FastAPI, PyTorch, Faster-Whisper |
 | Audio encoder | `iic/emotion2vec_plus_large` through FunASR |
 | Text encoder | `tae898/emoberta-large` |
@@ -59,6 +60,57 @@ secret key. The browser uses only the Supabase publishable key.
 The frontend displays four emotion categories, merging Frustrated into Angry.
 Audio-only and text-only comparison predictions use the shared classifier with
 the other modality's features zeroed; they are not separately trained heads.
+
+## How Moments Are Chosen
+
+`frontend/src/app/lib/moments.ts` turns per-line predictions into a short list. A
+line is marked for one of three reasons, and the reason is always shown:
+
+| Reason | Rule |
+| --- | --- |
+| Words and voice disagree | The audio-only and text-only labels differ, and both are at least 45% confident |
+| Stands out | The line's emotion is well above that recording's own average for it |
+| Mood changes | The four lines after it sound unlike the four before it |
+
+Scores are relative to the same recording, so a naturally flat speaker is compared
+with themselves. A recording where nothing passes the threshold gets no moments.
+The list is capped at twelve, however long the recording is.
+
+People can mark, remove, annotate and correct lines. Corrections replace the label
+on screen and in exports, and Patterns reports how often the listener agreed. These
+thresholds are hand-chosen starting points, not values tuned on labeled data.
+
+### Learning From Answers
+
+`lib/tune.ts` fits one correction per emotion from the lines someone has answered.
+It needs 12 answers, and is used only when it matches more of them than the model
+alone, measured on answers held out of the fit. It runs in the browser when
+recordings load, never changes what is stored, and can be turned off in Settings.
+Patterns shows both scores. Answers come from marked lines, which are not a random
+sample, so read these scores as agreement on hard lines, not overall accuracy.
+
+### Patterns and Reports
+
+`lib/insight.ts` works out the numbers and `components/charts/` draws them, one
+form per question: ridgelines for how a recording moves, a flow for words against
+voice, dumbbells for topics, small lines for change over recordings (four or more),
+and a dot plot for how often the listener agreed. `lib/report.ts` draws the PDF,
+and Reports previews its first page. PDFs use a built-in font that covers Western
+European text only.
+
+### Motion
+
+`lib/motion.ts` holds the page transitions and the motion setting, which follows the
+device unless changed in Settings. `SoundField.tsx` draws the moving background; it
+follows the drum, stays clear of text and holds still when motion is off.
+
+**Find** (`lib/terms.ts`) compares the lines containing a word with every other line
+across all recordings. The sample interview (`lib/sample.ts`) is fictional and its
+scores were written by hand.
+
+Record people only with their permission. Do not use Emphona to assess employees or
+students; the EU AI Act prohibits emotion recognition in workplaces and education
+outside medical and safety uses.
 
 ## Contributor Development
 
@@ -274,8 +326,11 @@ Supabase credentials do not automatically disable backend authentication.
 | --- | --- |
 | `GET /api/health` | Public service/model health |
 | `GET /api/quote` | Public daily ZenQuotes response with an attributed fallback |
-| `POST /api/analyze-file` | Authenticated multipart audio analysis |
+| `POST /api/analyze-file/stream` | The same analysis as one JSON object per line while it runs; used by the web app |
+| `POST /api/analyze-file` | Authenticated multipart audio analysis, answered once at the end |
 | `GET /api/reports` | Authenticated saved reports |
+| `PATCH /api/reports/{id}` | Rename a recording, or save notes and corrections (`title`, `marks`) |
+| `GET /api/reports/{id}/audio` | A one-hour link to the recording's audio |
 | `DELETE /api/reports` | Authenticated deletion with JSON body `{"ids": [...]}` |
 | `WS /ws/live-session` | Live PCM16 transcription and emotion analysis |
 
@@ -285,13 +340,12 @@ The backend root `/` is not a webpage and returns `{"detail":"Not Found"}`.
 
 Uploads support formats decodable by ffmpeg, including WAV, MP3, M4A, OGG,
 FLAC, and WebM. The upload limit is 50 MiB; subject samples are limited to 10 MiB.
-Audio is decoded to 16 kHz mono and split into model windows. The normal window
-size is eight seconds; subject-enrolled uploads use `UPLOAD_WINDOW_SECONDS`
-(four seconds by default).
+Audio is decoded to 16 kHz mono and cut into pieces of at most eight seconds, or
+`UPLOAD_WINDOW_SECONDS` with an enrolled subject. Each cut goes to the quietest
+quarter second in the second half of that length, so sentences are rarely split.
 
-Uploads are rejected if the first ten seconds contain no detectable speech
-(or the entire clip for shorter files). Trim long silent introductions before
-uploading. This check runs before subject enrollment and emotion analysis.
+Uploads are rejected if the first two minutes contain no detectable speech
+(or the entire clip for shorter files). This check runs before subject enrollment and emotion analysis.
 
 For a multi-person recording, submit an optional subject voice sample:
 
@@ -325,9 +379,15 @@ WebSocket auth handshake includes:
   "sampleRate": 16000,
   "expectedSpeakers": 2,
   "subjectSpeakerIndex": 0,
-  "subjectName": "Alex"
+  "subjectName": "Alex",
+  "keepAudio": true
 }
 ```
+
+With `keepAudio`, an MP3 of the session is stored with the report so moments can be
+replayed. The web app asks for it by default, with a switch beside the record button.
+Without it only the transcript and scores are saved. `start` and `end` on each reading
+are positions in the recorded audio.
 
 Speaker indices are zero-based. For multiple speakers, send `begin_enrollment`
 and `end_enrollment` around each reference recording, then `start_analysis`.
@@ -338,7 +398,7 @@ The client sends `flush` on turn boundaries and `end` to finalize the session.
 Final `reading` messages include transcript, speaker, fused emotion, confidence,
 and modality details. Rolling `preview` messages update provisional captions
 and emotion display but do not enter saved reports. Completed live recordings
-navigate to Analytics.
+open in the review page.
 
 ## Deployment
 
@@ -438,6 +498,7 @@ permissions, live captions, finalization, and saved reports in the browser.
 | `MAX_LIVE_SESSION_SECS` | `1500`; live WebSocket closes cleanly at 25 minutes, before Modal's 30-minute request timeout |
 | `AUDIO_MODALITY_BOOST` | `1.0`; leaves the learned audio/text gate unboosted |
 | `EMOTION2VEC_CLASSIFIER_BLEND` | `0.8`; gives Emotion2Vec's native four-class projection most of the final blend |
+| `EMOTION2VEC_TRIM_PADDING` | `true`; Emotion2Vec's own classifier hears a clip without its trailing padding. Compare `audio_unpadded` with `audio_focused` in the offline evaluation |
 | `USE_TEXT_EMOTION_FALLBACK` | `false`; keyword fallback is opt-in |
 | `NEUTRAL_LOGIT_ADJUSTMENT` / `ANGRY_LOGIT_ADJUSTMENT` / `FRUSTRATED_LOGIT_ADJUSTMENT` | `-0.15` / `-0.25` / `-0.10`; small additive inference calibration |
 | `PREVIEW_INTERVAL_SECS` / `PREVIEW_MIN_SECS` | `0.8` / `0.5`; preview timing |
@@ -448,7 +509,13 @@ permissions, live captions, finalization, and saved reports in the browser.
 ```text
 README.md                         Shared project documentation
 frontend/src/app/components/      Pages and UI
-frontend/src/app/contexts/        Auth, profiles, session loading, accents
+frontend/src/app/components/Drum.tsx  The seismograph drum and its unrolled sheet
+frontend/src/app/components/front/  The front page: scroll story and product demos
+frontend/src/app/components/Queue.tsx  Home: moments waiting for an answer (Y, N, S, space)
+frontend/src/app/components/Review.tsx  One recording: trace, transcript and moments
+frontend/src/app/components/Palette.tsx  Search from anywhere (Cmd/Ctrl+K)
+frontend/src/app/lib/             Moments, search, playback, trace and export logic
+frontend/src/app/contexts/        Auth, profiles, session loading, uploads in progress, accents
 frontend/src/app/api/             REST/WebSocket clients, adapters, wire types
 frontend/src/app/config/runtime.ts Runtime configuration precedence
 frontend/src/styles/              Theme and shared styles
@@ -457,6 +524,8 @@ backend/control_app.py           CPU health, quotes, and report routes
 backend/websocket_handler.py     Live session protocol
 backend/auth.py                  JWT verification and development bypass
 backend/storage.py               Supabase persistence
+backend/report_routes.py         Saved-report routes shared by both APIs
+backend/recording.py             Loudness traces and compact live audio
 backend/config.py                Environment-driven backend settings
 backend/models/                  Fusion, transcription, audio preprocessing
 backend/checkpoints/             Local checkpoints (not committed)

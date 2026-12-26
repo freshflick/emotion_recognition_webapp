@@ -1,15 +1,9 @@
 /**
- * ═══════════════════════════════════════════════════════════════════════════
- *  THE LABEL SEAM — read this before changing the emotion set.
- * ═══════════════════════════════════════════════════════════════════════════
+ * THE LABEL SEAM: read this before changing the emotion set.
  *
- * The model predicts FIVE labels: Neutral, Happy, Sad, Angry, Frustrated.
- * The UI is built around SIX: those four plus fearful and surprised.
- *
- * Frustrated is mapped to "angry" in the UI since it's the closest match.
- * Rather than spread the mismatch across the six components that render
- * emotions, it is contained here. Every backend response passes through
- * `toEmotionData()`, which fills the two unsupported keys with 0.
+ * The model predicts five labels: Neutral, Happy, Sad, Angry, Frustrated. The
+ * interface shows four, with Frustrated counted as Angry. That mapping lives
+ * here and nowhere else.
  */
 import type { Emotion, EmotionData, TranscriptEntry } from "../utils/emotionEngine";
 import type {
@@ -59,6 +53,7 @@ export function toEmotionData(
   emotion: EmotionResult,
   speaker?: string,
   speakerConfidence?: number,
+  end?: number,
 ): EmotionData {
   const fused = toScores(emotion.probs);
   const audio = emotion.audio_emotion ? toScores({ [emotion.audio_emotion.label]: emotion.audio_emotion.confidence } as Record<BackendLabel, number>) : fused;
@@ -66,6 +61,7 @@ export function toEmotionData(
 
   return {
     timestamp,
+    end,
     audio,
     text,
     fused,
@@ -84,7 +80,7 @@ export function toEmotionData(
 /** Convert an uploaded file's analysis windows into a timeline. */
 export function segmentsToEmotionData(segments: AnalysisSegment[]): EmotionData[] {
   return segments.map((s) =>
-    toEmotionData(Math.round(s.start), s.transcript, s.emotion),
+    toEmotionData(s.start, s.transcript, s.emotion, undefined, undefined, s.end),
   );
 }
 
@@ -102,6 +98,12 @@ function isSubjectReading(reading: LiveReading, subject?: string | null): boolea
   return true;
 }
 
+/** Seconds into the recording. Old rows only have the time each reading arrived. */
+function startsOf(readings: LiveReading[]): number[] {
+  const first = readings[0]?.timestamp ?? 0;
+  return readings.map((r) => r.start ?? Math.round(r.timestamp - first));
+}
+
 /**
  * Live readings → chart data, subject only.
  *
@@ -113,17 +115,12 @@ export function readingsToEmotionData(
   subject?: string | null,
 ): EmotionData[] {
   if (readings.length === 0) return [];
-  const start = readings[0].timestamp;
+  const at = startsOf(readings);
   return readings
-    .filter((r) => r.emotion && isSubjectReading(r, subject))
-    .map((r) =>
-      toEmotionData(
-        Math.round(r.timestamp - start),
-        r.transcript,
-        r.emotion as EmotionResult,
-        r.speaker,
-        r.speakerConfidence,
-      ),
+    .map((r, i) => ({ r, start: at[i] }))
+    .filter(({ r }) => r.emotion && isSubjectReading(r, subject))
+    .map(({ r, start }) =>
+      toEmotionData(start, r.transcript, r.emotion as EmotionResult, r.speaker, r.speakerConfidence, r.end),
     );
 }
 
@@ -138,24 +135,18 @@ export function readingsToTranscript(
   subject?: string | null,
 ): TranscriptEntry[] {
   if (readings.length === 0) return [];
-  const start = readings[0].timestamp;
-  return readings.map((r) => {
+  const at = startsOf(readings);
+  return readings.map((r, i) => {
     const isSubject = isSubjectReading(r, subject);
     return {
-      timestamp: Math.round(r.timestamp - start),
+      timestamp: at[i],
       transcript: r.transcript,
       speaker: r.speaker ?? "Speaker 1",
       speakerConfidence: r.speakerConfidence,
       isSubject,
       emotion:
         isSubject && r.emotion
-          ? toEmotionData(
-              Math.round(r.timestamp - start),
-              r.transcript,
-              r.emotion,
-              r.speaker,
-              r.speakerConfidence,
-            )
+          ? toEmotionData(at[i], r.transcript, r.emotion, r.speaker, r.speakerConfidence, r.end)
           : undefined,
     };
   });
@@ -177,11 +168,11 @@ export function utterancesToTranscript(
   for (const s of segments) {
     byOffset.set(
       Math.round(s.start),
-      toEmotionData(Math.round(s.start), s.transcript, s.emotion),
+      toEmotionData(s.start, s.transcript, s.emotion, undefined, undefined, s.end),
     );
   }
   return utterances.map((u) => ({
-    timestamp: Math.round(u.start),
+    timestamp: u.start,
     offsetSecs: u.start,
     transcript: u.transcript,
     speaker: u.isSubject ? "Speaker 1" : "Other speaker",

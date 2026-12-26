@@ -104,6 +104,67 @@ def get_user_reports(user_id: str, batch_size: int = 1000) -> list[dict]:
         start += batch_size
 
 
+def _owned_audio_path(user_id: str, data) -> str | None:
+    """The report's audio path, only if it sits under this user's own prefix.
+
+    The path comes from the report's JSON, so it is never trusted as it stands.
+    """
+    path = data.get("audio_path") if isinstance(data, dict) else None
+    if not isinstance(path, str) or not path:
+        return None
+    object_path = PurePosixPath(path)
+    if (
+        object_path.is_absolute()
+        or not object_path.parts
+        or object_path.parts[0] != PurePosixPath(user_id).name
+        or ".." in object_path.parts
+    ):
+        return None
+    return str(object_path)
+
+
+def _get_owned_report(user_id: str, report_id: str) -> dict | None:
+    result = (
+        get_client()
+        .table("emotion_reports")
+        .select("id,data")
+        .eq("user_id", user_id)
+        .eq("id", report_id)
+        .execute()
+    )
+    return result.data[0] if result.data else None
+
+
+def update_user_report(user_id: str, report_id: str, changes: dict) -> bool:
+    """Merge `changes` into an owned report's data. False if it isn't theirs."""
+    if not is_enabled():
+        return False
+    row = _get_owned_report(user_id, report_id)
+    if row is None:
+        return False
+    result = (
+        get_client()
+        .table("emotion_reports")
+        .update({"data": {**(row.get("data") or {}), **changes}})
+        .eq("user_id", user_id)
+        .eq("id", report_id)
+        .execute()
+    )
+    return bool(result.data)
+
+
+def get_report_audio_url(user_id: str, report_id: str, expires_secs: int = 3600) -> str | None:
+    """A short-lived link to an owned recording's audio, or None if none was kept."""
+    if not is_enabled():
+        return None
+    row = _get_owned_report(user_id, report_id)
+    path = _owned_audio_path(user_id, row.get("data")) if row else None
+    if not path:
+        return None
+    signed = get_client().storage.from_("audio-uploads").create_signed_url(path, expires_secs)
+    return signed.get("signedURL") or signed.get("signedUrl")
+
+
 def delete_user_reports(user_id: str, report_ids: list[str]) -> int:
     """
     Delete owned reports and their uploaded audio objects from Supabase Storage.
@@ -138,23 +199,9 @@ def delete_user_reports(user_id: str, report_ids: list[str]) -> int:
     if not owned_rows:
         return 0
 
-    # Only remove paths created under this user's own storage prefix. This
-    # avoids trusting arbitrary JSON paths in the report row.
-    user_prefix = PurePosixPath(user_id)
-    audio_paths = []
-    for row in owned_rows:
-        report_data = row.get("data")
-        path = report_data.get("audio_path") if isinstance(report_data, dict) else None
-        if not isinstance(path, str) or not path:
-            continue
-        object_path = PurePosixPath(path)
-        if (
-            not object_path.is_absolute()
-            and object_path.parts
-            and object_path.parts[0] == user_prefix.name
-            and ".." not in object_path.parts
-        ):
-            audio_paths.append(str(object_path))
+    audio_paths = [
+        path for row in owned_rows if (path := _owned_audio_path(user_id, row.get("data")))
+    ]
 
     if audio_paths:
         client.storage.from_("audio-uploads").remove(audio_paths)

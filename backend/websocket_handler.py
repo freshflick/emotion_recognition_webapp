@@ -7,9 +7,11 @@ Protocol (frontend/src/app/api/liveSession.ts implements the client side):
 
   2. First message, JSON:
        {"token": "<supabase jwt>", "format": "pcm16", "sampleRate": 16000,
-        "expectedSpeakers": 2}
+        "expectedSpeakers": 2, "keepAudio": true}
      `format` defaults to "pcm16"; "webm" is accepted for one-shot blobs but
-     is NOT usable for a continuous stream (see below).
+     is NOT usable for a continuous stream (see below). `keepAudio` stores an
+     MP3 of the session with the report so parts of it can be replayed; when
+     it is absent or false, no audio is kept.
 
   3. Server replies {"type": "ready"} once auth passes, then the client
      streams audio as binary frames.
@@ -20,7 +22,9 @@ Protocol (frontend/src/app/api/liveSession.ts implements the client side):
      monologue that never pauses. Either way the server runs the pipeline
      (wav -> transcript -> fusion model) and sends:
        {"type": "reading", "transcript": str, "emotion": {...} | null,
-        "timestamp": float, "chunkIndex": int, "isSubject": bool}
+        "timestamp": float, "start": float, "end": float,
+        "chunkIndex": int, "isSubject": bool}
+     `start` and `end` are seconds into the recorded audio.
 
   5. After every commit the server sends {"type": "flush_done"}, which tells the
      client that utterance is final and lets it clear its "finalising" state
@@ -61,7 +65,8 @@ from config import (
 )
 from models import audio_utils, emotion_model, stt
 from models.speaker_diarization import OnlineSpeakerDiarizer
-from storage import save_session_report
+from recording import LevelMeter, pcm16_to_mp3
+from storage import save_session_report, upload_audio_file
 
 executor = ThreadPoolExecutor(max_workers=INFERENCE_WORKERS)
 
@@ -265,6 +270,11 @@ async def handle_audio_session(websocket: WebSocket):
     if not user_id:
         await websocket.close(code=4001, reason="Token has no user id")
         return
+    # Older clients never ask, so audio is only kept when it was requested.
+    keep_audio = auth_msg.get("keepAudio") is True
+    kept_audio = bytearray()
+    meter = LevelMeter()
+    received_bytes = 0
     audio_buffer = bytearray()
     asr_tail = bytearray()
     enrollment_buffer = bytearray()
@@ -415,6 +425,11 @@ async def handle_audio_session(websocket: WebSocket):
         """
         nonlocal audio_buffer, asr_tail, preview_task, partial_preview_task
 
+        # Position in the recorded audio, not the wall clock: pauses and setup
+        # time are not part of the recording.
+        ends_at = received_bytes / (sample_rate * 2)
+        starts_at = ends_at - len(audio_buffer) / (sample_rate * 2)
+
         # The final answer must arrive after any older provisional answer. This
         # prevents an in-flight preview from overwriting the final emotion in
         # the UI after a pause has already closed the sentence.
@@ -484,6 +499,8 @@ async def handle_audio_session(websocket: WebSocket):
             return
 
         for item in readings:
+            item["start"] = round(starts_at, 2)
+            item["end"] = round(ends_at, 2)
             session_readings.append(item)
             await websocket.send_json(
                 {
@@ -498,6 +515,8 @@ async def handle_audio_session(websocket: WebSocket):
                     # belongs in the charts — the subject's only.
                     "isSubject": item.get("isSubject", True),
                     "timestamp": item["timestamp"],
+                    "start": item["start"],
+                    "end": item["end"],
                     "chunkIndex": len(session_readings) - 1,
                 }
             )
@@ -536,6 +555,10 @@ async def handle_audio_session(websocket: WebSocket):
                     enrollment_buffer.extend(message["bytes"])
                 elif analysis_started:
                     audio_buffer.extend(message["bytes"])
+                    received_bytes += len(message["bytes"])
+                    meter.feed(message["bytes"])
+                    if keep_audio:
+                        kept_audio.extend(message["bytes"])
                     # Only a ceiling for a monologue that never pauses — the
                     # normal boundary is the client's silence-triggered flush.
                     if len(audio_buffer) >= MAX_UTTERANCE_BYTES:
@@ -693,12 +716,22 @@ async def handle_audio_session(websocket: WebSocket):
                 "num_chunks": len(session_readings),
                 "started_at": started_at,
                 "ended_at": time.time(),
-                "duration_secs": round(time.time() - started_at, 1),
+                "duration_secs": round(received_bytes / (sample_rate * 2), 1),
+                "peaks": meter.peaks,
                 "summary": _summarise(session_readings),
                 "subject_speaker": subject_speaker,
                 "subject_name": subject_name,
                 "speaker_count": expected_speakers,
             }
+            if kept_audio:
+                # Losing the audio is better than losing the whole report.
+                try:
+                    mp3 = await run_blocking(pcm16_to_mp3, bytes(kept_audio))
+                    report["audio_path"] = await run_blocking(
+                        upload_audio_file, user_id, "live.mp3", mp3, "audio/mpeg"
+                    )
+                except Exception as e:
+                    print(f"[warn] failed to keep live audio: {e}")
             try:
                 saved = save_session_report(user_id, report)
                 report_id = saved.get("id")

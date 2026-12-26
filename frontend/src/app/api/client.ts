@@ -8,7 +8,8 @@
 import { getAccessToken } from "../lib/supabase";
 import { BACKEND_ORIGIN, CONTROL_ORIGIN } from "../config/runtime";
 import { BACKEND_LABELS } from "./types";
-import type { AnalyzeFileResponse, HealthResponse, ReportRow } from "./types";
+import type { AnalysisEvent, AnalyzeFileResponse, HealthResponse, ReportRow } from "./types";
+import type { Marks } from "../utils/emotionEngine";
 
 /** Thrown for any non-2xx response, carrying the status for call sites. */
 export class ApiError extends Error {
@@ -43,12 +44,7 @@ async function errorMessage(res: Response): Promise<string> {
   }
 }
 
-async function request<T>(
-  path: string,
-  init: RequestInit = {},
-  origin = BACKEND_ORIGIN,
-): Promise<T> {
-
+async function send(path: string, init: RequestInit, origin: string): Promise<Response> {
   let res: Response;
   try {
     const authHeaders_ = await authHeaders();
@@ -60,11 +56,9 @@ async function request<T>(
       headers,
     });
   } catch (error) {
-    console.error('❌ Fetch error:', error);
-    throw new ApiError(
-        "Cannot reach the backend. Is it running on port 8000? (cd backend && uvicorn main:app --reload)",
-        0,
-    );
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    console.error("[api] request failed:", path, error);
+    throw new ApiError("Can't reach the analysis service. Check your connection and try again.", 0);
   }
 
   if (!res.ok) {
@@ -72,11 +66,13 @@ async function request<T>(
       window.dispatchEvent(new Event("emphona:auth-invalid"));
     }
     const errorMsg = await errorMessage(res);
-    console.error('❌ API error:', errorMsg, res.status);
     throw new ApiError(errorMsg, res.status);
   }
+  return res;
+}
 
-  return res.json() as Promise<T>;
+async function request<T>(path: string, init: RequestInit = {}, origin = BACKEND_ORIGIN): Promise<T> {
+  return (await send(path, init, origin)).json() as Promise<T>;
 }
 
 export function getHealth(): Promise<HealthResponse> {
@@ -98,44 +94,68 @@ export function warmInferenceBackend(): Promise<void> {
   return inferenceWarmup;
 }
 
-export interface QuoteResponse {
-  text: string;
-  author: string;
-}
-
-/** One quote per calendar day, fetched server-side (see main.py's /api/quote —
- *  it calls the upstream quotes API itself so the browser never has to deal
- *  with that API's own CORS policy). Unauthenticated; same for every user. */
-export function getQuote(): Promise<QuoteResponse> {
-  return request<QuoteResponse>("/api/quote", {}, CONTROL_ORIGIN);
-}
-
 /**
- * Upload one complete audio file and get a fused prediction back.
+ * Analyse one complete audio file, reporting each stretch as it is finished.
  *
  * `subjectSample` is an optional recording of the one person the user wants
  * analysed. With it, the backend attributes each window to either that person
  * or "someone else", and only the subject's windows come back with an emotion.
- * Without it the file is treated as a single speaker, which is all the earlier
- * behaviour was.
+ * Without it the file is treated as a single speaker.
  */
-export function analyzeFile(
+export async function analyzeFile(
   file: File,
-  subjectSample?: Blob | null,
-  subjectName?: string | null,
+  options: { subjectSample?: Blob | null; subjectName?: string; signal?: AbortSignal },
+  onEvent: (event: AnalysisEvent) => void,
 ): Promise<AnalyzeFileResponse> {
   const form = new FormData();
   form.append("file", file);
-  if (subjectSample && subjectSample.size > 0) {
-    form.append("subject_sample", subjectSample, "subject-sample.webm");
-  }
-  const name = subjectName?.trim();
+  if (options.subjectSample?.size) form.append("subject_sample", options.subjectSample, "subject-sample.webm");
+  const name = options.subjectName?.trim();
   if (name) form.append("subject_name", name.slice(0, 60));
-  // No Content-Type header — the browser must set the multipart boundary.
-  return request<AnalyzeFileResponse>("/api/analyze-file", {
-    method: "POST",
-    body: form,
-  });
+  // No Content-Type header: the browser must set the multipart boundary.
+  const init: RequestInit = { method: "POST", body: form, signal: options.signal };
+
+  let res: Response;
+  try {
+    res = await send("/api/analyze-file/stream", init, BACKEND_ORIGIN);
+  } catch (error) {
+    // A backend deployed before streaming existed still has the plain route.
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+      return request<AnalyzeFileResponse>("/api/analyze-file", init);
+    }
+    throw error;
+  }
+
+  const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    pending += value ?? "";
+    const lines = pending.split("\n");
+    pending = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const event = JSON.parse(line) as AnalysisEvent;
+      if (event.type === "error") throw new ApiError(event.message, 500);
+      onEvent(event);
+      if (event.type === "done") return event.result;
+    }
+    if (done) throw new ApiError("The analysis stopped before it finished. Please try again.", 0);
+  }
+}
+
+/** Rename a recording, or save notes and corrections. */
+export function updateReport(id: string, changes: { title?: string; marks?: Marks }): Promise<{ updated: boolean }> {
+  return request(`/api/reports/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(changes),
+  }, CONTROL_ORIGIN);
+}
+
+/** A link to the recording's audio, good for an hour. */
+export async function getReportAudio(id: string): Promise<string> {
+  return (await request<{ url: string }>(`/api/reports/${encodeURIComponent(id)}/audio`, {}, CONTROL_ORIGIN)).url;
 }
 
 export function getReports(): Promise<ReportRow[]> {

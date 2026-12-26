@@ -23,6 +23,7 @@ from config import (
     ANGRY_LOGIT_ADJUSTMENT,
     AUDIO_MODALITY_BOOST,
     EMOTION2VEC_CLASSIFIER_BLEND,
+    EMOTION2VEC_TRIM_PADDING,
     FRUSTRATED_LOGIT_ADJUSTMENT,
     NEUTRAL_LOGIT_ADJUSTMENT,
     USE_TEXT_EMOTION_FALLBACK,
@@ -293,6 +294,13 @@ def _emotion2vec_ui_scores(result) -> tuple[np.ndarray, float] | None:
     return probabilities, min(coverage, 1.0)
 
 
+def _without_padding(samples: np.ndarray) -> np.ndarray:
+    """Drop the exact zeros padding adds at the end. Real silence is never exact."""
+    heard = np.flatnonzero(samples)
+    end = int(heard[-1]) + 1 if heard.size else 0
+    return samples[: max(end, min(MIN_AUDIO_SAMPLES, samples.shape[0]))]
+
+
 def _calibrate_audio_ui_probs(audio_ui_probs: np.ndarray, biases: torch.Tensor) -> np.ndarray:
     bias_values = biases.detach().cpu().numpy()
     class_bias = np.asarray(
@@ -430,6 +438,8 @@ def _mock_predict() -> dict:
         "top_label": top_label,
         "confidence": prob_dict[top_label],
         "modality_weights": {"audio": audio_w, "text": 1.0 - audio_w},
+        "audio_emotion": {"label": random.choice(LABEL_NAMES), "confidence": random.uniform(0.3, 0.9)},
+        "text_emotion": {"label": random.choice(LABEL_NAMES), "confidence": random.uniform(0.3, 0.9)},
         "mock": True,
     }
 
@@ -441,6 +451,7 @@ def predict(
     audio_boost: float | None = None,
     use_text_fallback: bool | None = None,
     audio_classifier_blend: float | None = None,
+    trim_padding: bool | None = None,
 ) -> dict:
     """
     waveform: 1D torch.Tensor or numpy array, 16kHz mono, already
@@ -468,6 +479,7 @@ def predict(
         if audio_classifier_blend is None
         else audio_classifier_blend
     )
+    trim_padding = EMOTION2VEC_TRIM_PADDING if trim_padding is None else trim_padding
     if not np.isfinite(audio_classifier_blend) or not 0.0 <= audio_classifier_blend <= 1.0:
         raise ValueError("audio_classifier_blend must be between 0 and 1")
 
@@ -538,8 +550,9 @@ def predict(
         coverage = 0.0
         if _audio_emotion_pipeline is not None and audio_classifier_blend > 0:
             try:
+                heard = waveform.detach().cpu().numpy().astype(np.float32, copy=False)
                 native_result = _audio_emotion_pipeline.generate(
-                    waveform.detach().cpu().numpy().astype(np.float32, copy=False),
+                    _without_padding(heard) if trim_padding else heard,
                     fs=TARGET_SR,
                     granularity="utterance",
                     extract_embedding=False,

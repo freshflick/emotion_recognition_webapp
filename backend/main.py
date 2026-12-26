@@ -1,3 +1,4 @@
+import json
 import os
 import random
 import time
@@ -8,8 +9,10 @@ from pathlib import Path
 import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+import report_routes
 import storage
 from auth import get_current_user
 from config import (
@@ -22,13 +25,18 @@ from config import (
 )
 from models import audio_utils, emotion_model, stt
 from models.speaker_diarization import OnlineSpeakerDiarizer
-from storage import get_user_reports, save_session_report, upload_audio_file
+from recording import loudness
+from storage import save_session_report, upload_audio_file
 from websocket_handler import handle_audio_session, run_blocking, shutdown_executor
 
 # Uploads larger than this are rejected before being read into memory.
 # Mirrors the "Max 50 MB" the upload UI advertises.
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_SUBJECT_SAMPLE_BYTES = 10 * 1024 * 1024
+
+# Long recordings often open with silence, small talk or a hold tone, so look
+# this far in before deciding a file holds no speech.
+SPEECH_SEARCH_SECS = 120
 
 # Used only when the upstream quotes API is unreachable — kept short and
 # generic rather than duplicating the frontend's full quote list, since
@@ -159,6 +167,212 @@ async def quote():
 
     return _quote_cache["quote"]
 
+async def _opens_with_speech(waveform) -> bool:
+    step = 10 * audio_utils.SAMPLE_RATE
+    limit = min(len(waveform), SPEECH_SEARCH_SECS * audio_utils.SAMPLE_RATE)
+    for start in range(0, limit, step):
+        if await run_blocking(stt.has_speech, waveform[start:start + step].cpu().numpy()):
+            return True
+    return False
+
+
+async def _enroll_subject(subject_sample: UploadFile | None) -> OnlineSpeakerDiarizer | None:
+    """Learn the subject's voice so each window can be attributed to them."""
+    if subject_sample is None:
+        return None
+    sample_bytes = await subject_sample.read(MAX_SUBJECT_SAMPLE_BYTES + 1)
+    if len(sample_bytes) > MAX_SUBJECT_SAMPLE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Subject sample exceeds the {MAX_SUBJECT_SAMPLE_BYTES // (1024 * 1024)}MB limit",
+        )
+    if not sample_bytes:
+        return None
+
+    # The browser's MediaRecorder emits WebM/Opus, so the declared extension
+    # has to be honoured: decoding it as "wav" makes ffmpeg fail on every real
+    # recording from the UI.
+    sample_ext = Path(subject_sample.filename or "").suffix.lstrip(".").lower()
+    if not sample_ext:
+        sample_ext = (subject_sample.content_type or "").rsplit("/", 1)[-1]
+        # A codec parameter is not a container (e.g. "webm;codecs=opus").
+        sample_ext = sample_ext.split(";")[0]
+    sample_ext = sample_ext or "webm"
+    try:
+        subject_wave = await run_blocking(
+            audio_utils.bytes_to_full_waveform,
+            await run_blocking(audio_utils.to_wav_pcm16, sample_bytes, sample_ext),
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Could not decode the subject sample ({e})")
+    try:
+        diarizer = OnlineSpeakerDiarizer(1, force_enrollment=True)
+        await run_blocking(diarizer.prepare)
+        await run_blocking(diarizer.enroll, 0, subject_wave)
+        return diarizer
+    except ValueError as e:
+        # Enrollment is a user mistake (too short / silent), not a crash.
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Speaker recognition unavailable ({e})")
+
+
+async def _prepare_upload(file: UploadFile, subject_sample: UploadFile | None):
+    """Everything that can reject a file, done before any analysis starts."""
+    raw_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
+
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)}MB limit",
+        )
+
+    ext = (file.filename or "").rsplit(".", 1)[-1].lower() or "wav"
+
+    try:
+        wav_bytes = await run_blocking(audio_utils.to_wav_pcm16, raw_bytes, ext)
+        waveform = await run_blocking(audio_utils.bytes_to_full_waveform, wav_bytes)
+    except Exception as e:
+        # Almost always an unreadable/unsupported file, or ffmpeg missing. The
+        # raw ffmpeg output is for the log, not for the person uploading.
+        print(f"[warn] could not decode upload ({ext}): {e}")
+        raise HTTPException(
+            status_code=400,
+            detail="That file couldn't be read as audio. It may be damaged, or not really an audio file.",
+        )
+
+    # Reject silent uploads before loading speaker profiles or processing a
+    # potentially long recording window by window.
+    if not await _opens_with_speech(waveform):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "No voices were detected in the first two minutes. "
+                "Please upload a recording with speech near the beginning."
+            ),
+        )
+
+    diarizer = await _enroll_subject(subject_sample)
+
+    # A subject sample means several people are in the file, so use shorter
+    # pieces: a long one often straddles two speakers.
+    windows = await run_blocking(
+        audio_utils.split_at_pauses,
+        waveform,
+        int(UPLOAD_WINDOW_SECONDS * audio_utils.SAMPLE_RATE) if diarizer else audio_utils.MAX_AUDIO_SAMPLES,
+    )
+    if not windows:
+        raise HTTPException(status_code=400, detail="Audio file contains no samples")
+    return raw_bytes, waveform, diarizer, windows
+
+
+async def _analyse_windows(windows, diarizer):
+    """Yield (utterance, emotion or None) for each window, in order.
+
+    Every window produces a transcript, so the conversation stays complete, but
+    only the subject's windows are given an emotion.
+    """
+    for start_secs, end_secs, window in windows:
+        window_wav = await run_blocking(audio_utils.waveform_to_wav_bytes, window)
+        transcript = await run_blocking(stt.transcribe, window_wav)
+
+        if diarizer is None:
+            is_subject, similarity = True, None
+        else:
+            is_subject, similarity = await run_blocking(diarizer.is_subject, window)
+
+        emotion = None
+        if is_subject and transcript.strip():
+            # Emotion2Vec was trained on ordinary decoded waveforms. Preserve
+            # the original loudness/prosody instead of compressing, peak-
+            # normalizing, and high-pass filtering the emotion input.
+            emotion = await run_blocking(
+                emotion_model.predict, audio_utils.pad_or_truncate(window), transcript
+            )
+
+        yield {
+            "start": round(start_secs, 2),
+            "end": round(end_secs, 2),
+            "transcript": transcript,
+            "isSubject": is_subject,
+            "matchScore": round(similarity, 3) if similarity is not None else None,
+        }, emotion
+
+
+def _build_result(utterances, segments, waveform, diarizer, subject_name) -> dict:
+    # Majority vote across the subject's windows only, same convention as the
+    # live path's _summarise(): Counter.most_common(1) lets the first-seen label
+    # win ties. Stored so the UI can show the same dominant emotion as the DB
+    # instead of re-deriving it with its own tie-break.
+    counts = Counter(s["emotion"]["top_label"] for s in segments)
+    total = len(segments)
+    return {
+        "transcript": " ".join(u["transcript"] for u in utterances if u["transcript"]).strip(),
+        # A file where the subject never appears has no headline to report;
+        # saying so is more useful than reporting another person's emotion.
+        "emotion": (
+            max(segments, key=lambda s: s["emotion"]["confidence"])["emotion"] if segments else None
+        ),
+        "segments": segments,
+        "utterances": utterances,
+        "summary": {
+            "dominant_label": counts.most_common(1)[0][0] if counts else None,
+            "label_distribution": {k: v / total for k, v in counts.items()} if total else {},
+            "average_confidence": (
+                sum(s["emotion"]["confidence"] for s in segments) / total if total else 0.0
+            ),
+            "utterances": len(utterances),
+            "analysed_utterances": total,
+        },
+        "duration_secs": round(waveform.shape[0] / audio_utils.SAMPLE_RATE, 2),
+        "peaks": loudness(waveform.cpu().numpy()),
+        "subject_speaker": "Speaker 1" if diarizer else None,
+        "subject_name": (subject_name or "").strip()[:60] or None,
+        "speaker_count": 1,
+    }
+
+
+def _persist_upload(user_id: str, file: UploadFile, raw_bytes: bytes, result: dict) -> str | None:
+    """Best effort: a storage outage shouldn't cost the user the analysis."""
+    try:
+        filename = Path(file.filename or "upload.wav").name
+        audio_path = upload_audio_file(
+            user_id, filename, raw_bytes, file.content_type or "application/octet-stream"
+        )
+        saved = save_session_report(
+            user_id, {**result, "type": "upload", "filename": filename, "audio_path": audio_path}
+        )
+        return saved.get("id")
+    except Exception as e:
+        print(f"[warn] failed to persist upload report: {e}")
+        return None
+
+
+async def _run_upload(file, subject_name, user_id, prepared):
+    """Analyse a prepared file, yielding progress and then the final result."""
+    raw_bytes, waveform, diarizer, windows = prepared
+    yield {
+        "type": "start",
+        "duration_secs": round(waveform.shape[0] / audio_utils.SAMPLE_RATE, 2),
+        "windows": len(windows),
+        "peaks": loudness(waveform.cpu().numpy()),
+    }
+    utterances, segments = [], []
+    async for utterance, emotion in _analyse_windows(windows, diarizer):
+        utterances.append(utterance)
+        if emotion:
+            segments.append(
+                {k: utterance[k] for k in ("start", "end", "transcript")} | {"emotion": emotion}
+            )
+        yield {"type": "window", "utterance": utterance, "emotion": emotion}
+
+    result = _build_result(utterances, segments, waveform, diarizer, subject_name)
+    report_id = await run_blocking(_persist_upload, user_id, file, raw_bytes, result)
+    yield {"type": "done", "result": {**result, "report_id": report_id}}
+
+
 @app.post("/api/analyze-file")
 async def analyze_file(
     file: UploadFile,
@@ -177,230 +391,47 @@ async def analyze_file(
 
     When `subject_sample` is supplied (a short recording of the one person the
     user cares about), every window is matched against that voice profile and
-    only the subject's windows are given an emotion. All windows still produce a
-    transcript, so the conversation stays complete. Without a sample the file is
-    treated as a single speaker, which keeps older clients working.
+    only the subject's windows are given an emotion. Without a sample the file
+    is treated as a single speaker, which keeps older clients working.
     """
-    raw_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
+    prepared = await _prepare_upload(file, subject_sample)
+    async for event in _run_upload(file, subject_name, user["sub"], prepared):
+        if event["type"] == "done":
+            return event["result"]
 
-    if not raw_bytes:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty")
-    if len(raw_bytes) > MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"File exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)}MB limit",
-        )
 
-    ext = (file.filename or "").rsplit(".", 1)[-1].lower() or "wav"
+@app.post("/api/analyze-file/stream")
+async def analyze_file_stream(
+    file: UploadFile,
+    subject_sample: UploadFile | None = File(None),
+    subject_name: str | None = Form(None),
+    user: dict = Depends(get_current_user),
+):
+    """
+    The same analysis, sent as one JSON object per line while it runs.
 
-    try:
-        wav_bytes = await run_blocking(audio_utils.to_wav_pcm16, raw_bytes, ext)
-        waveform = await run_blocking(audio_utils.bytes_to_full_waveform, wav_bytes)
-    except Exception as e:
-        # Almost always an unreadable/unsupported file, or ffmpeg missing.
-        raise HTTPException(
-            status_code=400, detail=f"Could not decode audio ({ext}): {e}"
-        )
+    An hour of audio takes minutes, which is longer than the host will hold a
+    silent request open. Problems with the file itself are still ordinary HTTP
+    errors, because they are found before the first line is sent.
+    """
+    prepared = await _prepare_upload(file, subject_sample)
 
-    # Reject silent uploads before loading speaker profiles or processing a
-    # potentially long recording window by window.
-    opening_audio = waveform[:10 * audio_utils.SAMPLE_RATE].cpu().numpy()
-    if not await run_blocking(stt.has_speech, opening_audio):
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "No voices were detected in the first 10 seconds. "
-                "Please upload an audio recording containing speech near the beginning."
-            ),
-        )
+    async def lines():
+        try:
+            async for event in _run_upload(file, subject_name, user["sub"], prepared):
+                yield json.dumps(event) + "\n"
+        except Exception as e:
+            print(f"[error] streamed analysis failed: {e}")
+            yield json.dumps({"type": "error", "message": str(e)}) + "\n"
 
-    # Enrol the subject's voice so each window can be attributed to them.
-    diarizer = None
-    if subject_sample is not None:
-        sample_bytes = await subject_sample.read(MAX_SUBJECT_SAMPLE_BYTES + 1)
-        if len(sample_bytes) > MAX_SUBJECT_SAMPLE_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail=(
-                    "Subject sample exceeds the "
-                    f"{MAX_SUBJECT_SAMPLE_BYTES // (1024 * 1024)}MB limit"
-                ),
-            )
-        if sample_bytes:
-            # The browser's MediaRecorder emits WebM/Opus, so the declared
-            # extension has to be honoured — decoding it as "wav" makes ffmpeg
-            # fail on every real recording from the UI.
-            sample_ext = Path(subject_sample.filename or "").suffix.lstrip(".").lower()
-            if not sample_ext:
-                sample_ext = (subject_sample.content_type or "").rsplit("/", 1)[-1]
-                # A codec parameter is not a container (e.g. "webm;codecs=opus").
-                sample_ext = sample_ext.split(";")[0]
-            sample_ext = sample_ext or "webm"
-            try:
-                subject_wave = await run_blocking(
-                    audio_utils.bytes_to_full_waveform,
-                    await run_blocking(audio_utils.to_wav_pcm16, sample_bytes, sample_ext),
-                )
-            except Exception as e:
-                raise HTTPException(
-                    status_code=400, detail=f"Could not decode the subject sample ({e})"
-                )
-            try:
-                diarizer = OnlineSpeakerDiarizer(1, force_enrollment=True)
-                await run_blocking(diarizer.prepare)
-                await run_blocking(diarizer.enroll, 0, subject_wave)
-            except ValueError as e:
-                # Enrollment is a user mistake (too short / silent), not a crash.
-                raise HTTPException(status_code=400, detail=str(e))
-            except Exception as e:
-                raise HTTPException(
-                    status_code=503, detail=f"Speaker recognition unavailable ({e})"
-                )
-
-    # A subject sample means several people are in the file, so use shorter
-    # windows (a single 8s window often straddles two speakers) and keep them
-    # unpadded so the speaker embedding isn't diluted by trailing silence.
-    if diarizer:
-        windows = audio_utils.split_into_windows(
-            waveform,
-            window_samples=int(UPLOAD_WINDOW_SECONDS * audio_utils.SAMPLE_RATE),
-            pad=False,
-        )
-    else:
-        windows = audio_utils.split_into_windows(waveform)
-    if not windows:
-        raise HTTPException(status_code=400, detail="Audio file contains no samples")
-
-    segments = []
-    utterances = []
-    for start_secs, end_secs, window in windows:
-        window_wav = await run_blocking(audio_utils.waveform_to_wav_bytes, window)
-        seg_transcript = await run_blocking(stt.transcribe, window_wav)
-
-        if diarizer is None:
-            is_subject = True
-            similarity = None
-        else:
-            is_subject, similarity = await run_blocking(diarizer.is_subject, window)
-
-        utterances.append(
-            {
-                "start": round(start_secs, 2),
-                "end": round(end_secs, 2),
-                "transcript": seg_transcript,
-                "isSubject": is_subject,
-                "matchScore": round(similarity, 3) if similarity is not None else None,
-            }
-        )
-
-        if not is_subject:
-            # Someone else's turn: transcript only, no emotion.
-            continue
-        if not seg_transcript.strip():
-            continue
-
-        # Emotion2Vec was trained on ordinary decoded waveforms. Preserve the
-        # original loudness/prosody instead of compressing, peak-normalizing,
-        # and high-pass filtering the emotion input.
-        analysed_window = audio_utils.pad_or_truncate(window)
-        seg_emotion = await run_blocking(
-            emotion_model.predict, analysed_window, seg_transcript
-        )
-        segments.append(
-            {
-                "start": round(start_secs, 2),
-                "end": round(end_secs, 2),
-                "transcript": seg_transcript,
-                "emotion": seg_emotion,
-            }
-        )
-
-    full_transcript = " ".join(
-        u["transcript"] for u in utterances if u["transcript"]
-    ).strip()
-
-    # Majority vote across the subject's windows only, same convention as the
-    # live path's _summarise(): Counter.most_common(1) lets the first-seen label
-    # win ties. Stored so the UI can show the same dominant emotion as the DB
-    # instead of re-deriving it with its own tie-break.
-    seg_labels = [s["emotion"]["top_label"] for s in segments]
-    seg_counts = Counter(seg_labels)
-    seg_total = len(segments)
-    summary = {
-        "dominant_label": seg_counts.most_common(1)[0][0] if seg_counts else None,
-        "label_distribution": {k: v / seg_total for k, v in seg_counts.items()} if seg_total else {},
-        "average_confidence": (
-            sum(s["emotion"]["confidence"] for s in segments) / seg_total if seg_total else 0.0
-        ),
-        "utterances": len(utterances),
-        "analysed_utterances": seg_total,
-    }
-
-    # A file where the subject never appears has no headline to report; saying so
-    # is more useful than reporting another person's emotion as theirs.
-    headline = (
-        max(segments, key=lambda s: s["emotion"]["confidence"])["emotion"]
-        if segments
-        else None
+    return StreamingResponse(
+        lines(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
 
-    cleaned_name = (subject_name or "").strip()[:60] or None
 
-    result = {
-        "transcript": full_transcript,
-        "emotion": headline,
-        "segments": segments,
-        "utterances": utterances,
-        "summary": summary,
-        "duration_secs": round(waveform.shape[0] / audio_utils.SAMPLE_RATE, 2),
-        "subject_speaker": "Speaker 1" if diarizer else None,
-        "subject_name": cleaned_name,
-        "speaker_count": 1,
-    }
-
-    # Persistence is best-effort: a Supabase outage shouldn't cost the user
-    # the analysis they just waited for.
-    report_id = None
-    try:
-        original_filename = Path(file.filename or "upload.wav").name
-        content_type = file.content_type or "application/octet-stream"
-        storage_path = upload_audio_file(
-            user["sub"], original_filename, raw_bytes, content_type
-        )
-        saved = save_session_report(
-            user["sub"],
-            {
-                **result,
-                "type": "upload",
-                "filename": original_filename,
-                "audio_path": storage_path,
-            },
-        )
-        report_id = saved.get("id")
-    except Exception as e:
-        print(f"[warn] failed to persist upload report: {e}")
-
-    return {**result, "report_id": report_id}
-
-
-@app.get("/api/reports")
-async def list_reports(user: dict = Depends(get_current_user)):
-    return get_user_reports(user["sub"])
-
-
-@app.delete("/api/reports")
-async def delete_reports(body: dict, user: dict = Depends(get_current_user)):
-    """
-    Delete selected session reports. `body` carries {"ids": [...]}; only
-    rows owned by the caller are removed. Local-only sessions (never
-    persisted) simply match nothing server-side — the frontend drops them
-    from its own store regardless.
-    """
-    ids = body.get("ids") if isinstance(body, dict) else None
-    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
-        raise HTTPException(status_code=400, detail="Expected JSON body {\"ids\": [...]}")
-    deleted = storage.delete_user_reports(user["sub"], ids)
-    return {"deleted": deleted}
+app.include_router(report_routes.router)
 
 
 @app.websocket("/ws/live-session")
