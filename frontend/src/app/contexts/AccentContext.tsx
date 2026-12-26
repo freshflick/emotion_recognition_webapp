@@ -11,7 +11,7 @@ const AccentContext = createContext<AccentContextType | undefined>(undefined);
 
 export function AccentProvider({ children }: { children: ReactNode }) {
   const [accent, setAccentState] = useState<AccentColor>(
-    () => (localStorage.getItem("accent-color") as AccentColor) || "violet"
+    () => (localStorage.getItem("accent-color") as AccentColor) || "green"
   );
 
   const setAccent = (color: AccentColor) => {

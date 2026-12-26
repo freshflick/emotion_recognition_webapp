@@ -5,6 +5,8 @@
  * translation into the shapes the UI components want lives in adapters.ts.
  */
 
+import type { Marks } from "../utils/emotionEngine";
+
 /**
  * The labels the trained model predicts, in the order preprocess.py's
  * LABEL_MAP defines (neu=0, hap=1, sad=2, ang=3).
@@ -80,12 +82,21 @@ export interface AnalyzeFileResponse {
     analysed_utterances?: number;
   };
   duration_secs: number;
+  /** Loudness, 0 to 100, four per second. */
+  peaks?: number[];
   /** "Speaker 1" when a subject sample was enrolled, else null. */
   subject_speaker: string | null;
   subject_name: string | null;
   speaker_count: number;
   report_id: string | null;
 }
+
+/** One line of POST /api/analyze-file/stream. */
+export type AnalysisEvent =
+  | { type: "start"; duration_secs: number; windows: number; peaks: number[] }
+  | { type: "window"; utterance: Utterance; emotion: EmotionResult | null }
+  | { type: "done"; result: AnalyzeFileResponse }
+  | { type: "error"; message: string };
 
 export interface HealthResponse {
   status: string;
@@ -112,6 +123,12 @@ export interface ReportRow {
     filename?: string;
     readings?: LiveReading[];
     num_chunks?: number;
+    peaks?: number[];
+    /** Set when the audio was kept. The path itself is only useful server-side. */
+    audio_path?: string;
+    /** Added later by the owner through PATCH /api/reports/{id}. */
+    title?: string;
+    marks?: Marks;
     /** Subject attribution, present on rows written by the subject-aware
      *  backend. Absent on older rows, which were single-speaker. */
     subject_speaker?: string | null;
@@ -133,6 +150,9 @@ export interface ReportRow {
 
 export interface LiveReading {
   transcript: string;
+  /** Seconds into the recorded audio. Absent on rows saved before it was stored. */
+  start?: number;
+  end?: number;
   /** Null for anyone other than the subject — their turn is transcribed but
    *  deliberately not run through the emotion model. */
   emotion: EmotionResult | null;
@@ -161,6 +181,8 @@ export type LiveServerMessage =
       transcript: string;
       emotion: EmotionResult | null;
       timestamp: number;
+      start?: number;
+      end?: number;
       chunkIndex: number;
       speaker: string;
       speakerConfidence: number;

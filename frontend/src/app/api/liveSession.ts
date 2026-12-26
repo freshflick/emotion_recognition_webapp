@@ -150,9 +150,12 @@ export class LiveSession {
   private flushStartedAt = 0;
 
   private cb: LiveSessionCallbacks;
+  /** Ask the server to store the audio, so parts of it can be replayed. */
+  private keepAudio: boolean;
 
-  constructor(cb: LiveSessionCallbacks = {}, expectedSpeakers = 1) {
+  constructor(cb: LiveSessionCallbacks = {}, expectedSpeakers = 1, keepAudio = false) {
     this.cb = cb;
+    this.keepAudio = keepAudio;
     this.expectedSpeakers = Math.max(1, Math.min(Math.round(expectedSpeakers), 4));
   }
 
@@ -371,6 +374,7 @@ export class LiveSession {
             sampleRate: TARGET_SAMPLE_RATE,
             expectedSpeakers: this.expectedSpeakers,
             subjectSpeakerIndex: this.subjectSpeakerIndex,
+            keepAudio: this.keepAudio,
             subjectName: this.subjectName,
           }),
         );

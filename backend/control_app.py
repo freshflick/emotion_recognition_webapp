@@ -7,16 +7,14 @@ container.
 
 import random
 import time
-from datetime import datetime, timezone
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from auth import get_current_user
 from config import ALLOWED_ORIGINS, DISABLE_AUTH
 from models import emotion_model
-from storage import delete_user_reports, get_user_reports
+import report_routes
 import storage
 
 
@@ -80,14 +78,4 @@ async def quote():
     return _quote_cache["quote"]
 
 
-@app.get("/api/reports")
-async def list_reports(user: dict = Depends(get_current_user)):
-    return get_user_reports(user["sub"])
-
-
-@app.delete("/api/reports")
-async def delete_reports(body: dict, user: dict = Depends(get_current_user)):
-    ids = body.get("ids") if isinstance(body, dict) else None
-    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
-        raise HTTPException(status_code=400, detail='Expected JSON body {"ids": [...]}')
-    return {"deleted": delete_user_reports(user["sub"], ids)}
+app.include_router(report_routes.router)

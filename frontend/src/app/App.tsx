@@ -5,19 +5,22 @@ import { UserProvider } from "./contexts/UserContext";
 import { AccentProvider } from "./contexts/AccentContext";
 import { AuthProvider } from "./contexts/AuthContext";
 import { SessionsProvider } from "./contexts/SessionsContext";
+import { AnalysisProvider } from "./contexts/AnalysisContext";
 import { router } from "./routes";
 
 export default function App() {
   return (
-    <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
+    <ThemeProvider attribute="class" defaultTheme="dark" enableSystem>
       <AccentProvider>
         <AuthProvider>
           {/* Inside AuthProvider: it loads saved reports once signed in. */}
           <SessionsProvider>
-            <UserProvider>
-              <RouterProvider router={router} />
-              <Toaster />
-            </UserProvider>
+            <AnalysisProvider>
+              <UserProvider>
+                <RouterProvider router={router} />
+                <Toaster position="top-center" />
+              </UserProvider>
+            </AnalysisProvider>
           </SessionsProvider>
         </AuthProvider>
       </AccentProvider>

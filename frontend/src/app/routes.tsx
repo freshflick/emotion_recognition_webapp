@@ -1,10 +1,12 @@
-import { createBrowserRouter, Navigate, useLocation } from "react-router";
+import { createBrowserRouter, Navigate, Outlet, useLocation } from "react-router";
 import { useEffect } from "react";
 import { Root } from "./components/Root";
-import { Dashboard } from "./components/Dashboard";
+import { Library } from "./components/Library";
+import { Review, SampleReview } from "./components/Review";
+import { Find } from "./components/Find";
+import { Welcome } from "./components/Welcome";
 import { LiveRecording } from "./components/LiveRecording";
 import { FileAnalysis } from "./components/FileAnalysis";
-import { Reports } from "./components/Reports";
 import { Analytics } from "./components/Analytics";
 import { Settings } from "./components/Settings";
 import { Profile } from "./components/Profile";
@@ -18,9 +20,7 @@ import { LoadingPanel } from "./components/LoadingPanel";
 // user to /login before the session resolves.
 function AuthPending() {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background">
-      <div className="w-full max-w-xl px-6"><LoadingPanel title="Checking your sign-in" description="Restoring your secure session. Please wait." /></div>
-    </div>
+    <main className="page centre"><LoadingPanel title="Checking your sign-in" /></main>
   );
 }
 
@@ -29,6 +29,21 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
   if (isLoading) return <AuthPending />;
   if (isRecoverySession) return <Navigate to="/reset-password" replace />;
   return isAuthenticated ? <SessionGuard validateSession={validateSession}>{children}</SessionGuard> : <Navigate to="/login" replace />;
+}
+
+/** The front door: the app for members, an introduction for everyone else. */
+function Home() {
+  const { isAuthenticated, isLoading, isRecoverySession } = useAuth();
+  const { pathname } = useLocation();
+  if (!isLoading && !isAuthenticated && !isRecoverySession && pathname === "/") return <Welcome />;
+  return <RequireAuth><Root /></RequireAuth>;
+}
+
+/** The sample needs no account, but keeps the dock for people who have one. */
+function Open() {
+  const { isAuthenticated, isLoading } = useAuth();
+  if (isLoading) return <AuthPending />;
+  return isAuthenticated ? <Root /> : <main className="page"><Outlet /></main>;
 }
 
 function SessionGuard({ children, validateSession }: { children: React.ReactNode; validateSession: () => Promise<boolean> }) {
@@ -64,15 +79,25 @@ export const router = createBrowserRouter([
   },
   {
     path: "/",
-    element: <RequireAuth><Root /></RequireAuth>,
+    element: <Home />,
     children: [
-      { index: true, Component: Dashboard },
+      { index: true, Component: Library },
+      { path: "r/:id", Component: Review },
+      { path: "find", Component: Find },
       { path: "live", Component: LiveRecording },
       { path: "upload", Component: FileAnalysis },
-      { path: "reports", Component: Reports },
+      // The PDF library is large and only needed here.
+      { path: "reports", lazy: async () => ({ Component: (await import("./components/Reports")).Reports }) },
       { path: "analytics", Component: Analytics },
       { path: "settings", Component: Settings },
       { path: "profile", Component: Profile },
     ],
   },
+  {
+    element: <Open />,
+    children: [{ path: "/sample", Component: SampleReview }],
+  },
+  // The front page again, for people who are already signed in.
+  { path: "/welcome", Component: Welcome },
+  { path: "*", element: <Navigate to="/" replace /> },
 ]);

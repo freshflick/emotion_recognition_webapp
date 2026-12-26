@@ -3,17 +3,13 @@ import { useSyncExternalStore } from "react";
 // Shared emotion types + the in-memory session store.
 //
 // Real predictions now come from the backend via ../api/ — see
-// api/adapters.ts, which converts backend responses into EmotionData. The
-// generateMock* helpers below are retained only as fixtures for UI work
-// without a running backend; nothing in the live or upload path uses them.
-//
-// NOTE: the model predicts four labels (neutral/happy/sad/angry). `fearful`
-// and `surprised` are placeholders pending the planned UI narrowing — see the
-// header comment in api/adapters.ts for how to remove them.
+// api/adapters.ts, which converts backend responses into EmotionData.
 export type Emotion = "happy" | "sad" | "angry" | "neutral";
 
 export interface EmotionData {
   timestamp: number;
+  /** Where this line stops, in seconds. Absent on rows saved before it was stored. */
+  end?: number;
   audio: { [key in Emotion]: number };
   text: { [key in Emotion]: number };
   fused: { [key in Emotion]: number };
@@ -51,6 +47,23 @@ export interface TranscriptEntry {
   matchScore?: number;
 }
 
+/** A listener's own judgement about one line. */
+export interface Mark {
+  note?: string;
+  /** Did the label match what they heard? */
+  verdict?: "right" | "wrong";
+  /** What they heard instead, when the label was wrong. */
+  heard?: Emotion;
+  /** They marked this line themselves. */
+  added?: boolean;
+  /** They removed it from the list of moments. */
+  hidden?: boolean;
+}
+export type Marks = Record<string, Mark>;
+
+/** Loudness samples per second. Must match PEAKS_PER_SEC in backend/recording.py. */
+export const PEAKS_PER_SEC = 4;
+
 export interface Session {
   id: string;
   timestamp: number;
@@ -68,6 +81,14 @@ export interface Session {
   subjectName?: string;
   /** How many distinct speakers took part. */
   speakerCount?: number;
+  /** A name the user gave the recording, shown instead of the filename. */
+  title?: string;
+  /** Loudness of the recording, 0 to 100, at PEAKS_PER_SEC. */
+  peaks?: number[];
+  /** True when the server kept the audio, so moments can be replayed. */
+  hasAudio?: boolean;
+  /** What the listener wrote or corrected, keyed by the line's start second. */
+  marks?: Marks;
   summary: {
     dominantEmotion: Emotion;
     averageConfidence: number;
@@ -76,74 +97,6 @@ export interface Session {
 }
 
 const EMOTIONS: Emotion[] = ["happy", "sad", "angry", "neutral"];
-
-// Generate random emotion probabilities that sum to 1
-export function generateEmotionScores(): { [key in Emotion]: number } {
-  const scores: Partial<{ [key in Emotion]: number }> = {};
-  let remaining = 1;
-  
-  EMOTIONS.forEach((emotion, index) => {
-    if (index === EMOTIONS.length - 1) {
-      scores[emotion] = remaining;
-    } else {
-      const value = Math.random() * remaining;
-      scores[emotion] = value;
-      remaining -= value;
-    }
-  });
-  
-  return scores as { [key in Emotion]: number };
-}
-
-// Generate mock emotion data with slight variations
-export function generateMockEmotionData(timestamp: number, transcript?: string): EmotionData {
-  const audioScores = generateEmotionScores();
-  const textScores = generateEmotionScores();
-  
-  // Attention-based fusion with slight bias toward audio
-  const fusedScores: Partial<{ [key in Emotion]: number }> = {};
-  const audioWeight = 0.6;
-  const textWeight = 0.4;
-  
-  EMOTIONS.forEach(emotion => {
-    fusedScores[emotion] = 
-      audioScores[emotion] * audioWeight + 
-      textScores[emotion] * textWeight;
-  });
-
-  // Find dominant emotion
-  const dominantEmotion = EMOTIONS.reduce((a, b) => 
-    (fusedScores[a] || 0) > (fusedScores[b] || 0) ? a : b
-  );
-
-  return {
-    timestamp,
-    audio: audioScores,
-    text: textScores,
-    fused: fusedScores as { [key in Emotion]: number },
-    dominantEmotion,
-    confidence: fusedScores[dominantEmotion] || 0,
-    transcript,
-  };
-}
-
-// Generate mock transcript
-const SAMPLE_PHRASES = [
-  "I'm really excited about this project",
-  "This is quite frustrating to deal with",
-  "Let me explain the situation",
-  "I completely understand your concern",
-  "That's an interesting point",
-  "I'm not sure about that approach",
-  "This looks promising",
-  "We need to address this immediately",
-  "Thank you for your patience",
-  "I'm happy to help with this",
-];
-
-export function generateMockTranscript(): string {
-  return SAMPLE_PHRASES[Math.floor(Math.random() * SAMPLE_PHRASES.length)];
-}
 
 // ── Session store ──────────────────────────────────────────────────────────
 // In-memory, and the single read point for Dashboard, Reports, Analytics and
@@ -197,6 +150,12 @@ export function removeSessions(ids: string[]) {
   if (ids.length === 0) return;
   const doomed = new Set(ids);
   sessions = sessions.filter((s) => !doomed.has(s.id));
+  notify();
+}
+
+/** Change one stored recording in place, e.g. after a note is saved. */
+export function updateSession(id: string, patch: Partial<Session>) {
+  sessions = sessions.map((s) => (s.id === id ? { ...s, ...patch } : s));
   notify();
 }
 

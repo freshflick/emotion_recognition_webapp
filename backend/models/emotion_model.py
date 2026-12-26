@@ -430,6 +430,8 @@ def _mock_predict() -> dict:
         "top_label": top_label,
         "confidence": prob_dict[top_label],
         "modality_weights": {"audio": audio_w, "text": 1.0 - audio_w},
+        "audio_emotion": {"label": random.choice(LABEL_NAMES), "confidence": random.uniform(0.3, 0.9)},
+        "text_emotion": {"label": random.choice(LABEL_NAMES), "confidence": random.uniform(0.3, 0.9)},
         "mock": True,
     }
 

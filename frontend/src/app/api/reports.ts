@@ -1,11 +1,4 @@
-/**
- * Turns stored backend reports into the Session shape the Dashboard, Reports,
- * Analytics and Profile pages already read from.
- *
- * Those four pages go through getSessions(), so hydrating that store is all
- * it takes to put real persisted data in front of them — none of them needed
- * to change.
- */
+/** Turns stored backend reports into the Session shape every page reads. */
 import { calculateSessionSummary, type Session } from "../utils/emotionEngine";
 import {
   labelToEmotion,
@@ -34,6 +27,12 @@ function resolveDominant(
 function rowToSession(row: ReportRow): Session | null {
   const { data } = row;
   const timestamp = new Date(row.created_at).getTime();
+  const saved = {
+    title: data.title,
+    marks: data.marks,
+    peaks: data.peaks,
+    hasAudio: Boolean(data.audio_path),
+  };
 
   // Live sessions store an array of per-chunk readings, one per speaker per
   // chunk. Subject filtering happens in the adapter so everything downstream
@@ -44,6 +43,7 @@ function rowToSession(row: ReportRow): Session | null {
     const summary = calculateSessionSummary(emotionData);
     summary.dominantEmotion = resolveDominant(summary.dominantEmotion, data.summary?.dominant_label);
     return {
+      ...saved,
       id: row.id,
       timestamp,
       duration: Math.round(data.duration_secs ?? 0),
@@ -65,6 +65,7 @@ function rowToSession(row: ReportRow): Session | null {
     summary.dominantEmotion = resolveDominant(summary.dominantEmotion, data.summary?.dominant_label);
     const subject = data.subject_speaker ?? null;
     return {
+      ...saved,
       id: row.id,
       timestamp,
       duration: Math.round(data.duration_secs ?? 0),
@@ -93,6 +94,7 @@ function rowToSession(row: ReportRow): Session | null {
   if (data.emotion) {
     const emotionData = [toEmotionData(0, data.transcript ?? "", data.emotion)];
     return {
+      ...saved,
       id: row.id,
       timestamp,
       duration: Math.round(data.duration_secs ?? 0),
